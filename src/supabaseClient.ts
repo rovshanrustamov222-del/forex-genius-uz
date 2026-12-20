@@ -1151,8 +1151,13 @@ export const GOOGLE_DISABLED_UZ_MSG =
   "Google kirishda xato, qayta urinib ko'ring";
 export const GOOGLE_AUTH_ERROR_UZ_MSG =
   "Google kirishda xato, qayta urinib ko'ring";
-const GOOGLE_OAUTH_REDIRECT_URL =
-  'https://ai.studio/apps/80c66a73-68ba-46eb-8a99-0242cbb5172f?fullscreenApplet=true';
+
+export function hasSavedPhone(phone: string | null | undefined): boolean {
+  const raw = String(phone || '').trim();
+  if (!raw || raw.includes('@')) return false;
+  const digits = normalizePhoneDigits(raw);
+  return digits.length >= 9 && digits !== '998';
+}
 
 function getGooglePhoneMap(): Record<string, string> {
   return readLocalJson<Record<string, string>>(LS_GOOGLE_PHONE_MAP_KEY, {});
@@ -1171,26 +1176,15 @@ export async function signInWithGoogle(): Promise<{ ok: boolean; error?: string 
     return { ok: false, error: GOOGLE_AUTH_ERROR_UZ_MSG };
   }
   try {
-    const { data, error } = await supabase.auth.signInWithOAuth({
+    const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
-        redirectTo: GOOGLE_OAUTH_REDIRECT_URL,
-        skipBrowserRedirect: true,
+        redirectTo: window.location.origin,
       },
     });
 
-    if (error || !data?.url) {
+    if (error) {
       return { ok: false, error: GOOGLE_AUTH_ERROR_UZ_MSG };
-    }
-
-    if (window.top && window.top !== window.self) {
-      try {
-        window.top.location.href = data.url;
-      } catch {
-        window.location.href = data.url;
-      }
-    } else {
-      window.location.href = data.url;
     }
 
     return { ok: true };
@@ -1301,7 +1295,10 @@ export async function registerGoogleUser(params: {
   const cleanEmail = params.email.trim().toLowerCase();
   const cleanName = params.name.trim() || cleanEmail.split('@')[0] || 'Trader';
   const digits = normalizePhoneDigits(params.phone);
-  const storedPhone = digits.length >= 9 ? normalizePhone(params.phone) : cleanEmail;
+  if (digits.length < 9 || digits === '998') {
+    return { ok: false, error: "Telefon raqamni to'liq kiriting", serverConnected: false };
+  }
+  const storedPhone = normalizePhone(params.phone);
 
   const rawTg = params.telegram.trim();
   const cleanTgHandle = rawTg ? (rawTg.startsWith('@') ? rawTg : `@${rawTg}`) : '';
@@ -1310,35 +1307,78 @@ export async function registerGoogleUser(params: {
   let serverConnected = false;
   if (supabase) {
     try {
-      if (digits.length >= 9) {
-        const variants = Array.from(new Set([storedPhone, digits, digits.slice(-9)]));
-        const { data: existing, error: checkErr } = await supabase
-          .from('forex_users')
-          .select('*')
-          .in('phone', variants)
-          .limit(1);
+      const variants = Array.from(new Set([storedPhone, digits, digits.slice(-9)]));
+      const { data: existing, error: checkErr } = await supabase
+        .from('forex_users')
+        .select('*')
+        .in('phone', variants)
+        .limit(1);
 
-        if (!checkErr) {
-          serverConnected = true;
-          if (existing && existing.length > 0) {
-            const existingUser = existing[0] as AppUser;
-            if (existingUser.password === 'google') {
-              saveGooglePhoneMap(cleanEmail, existingUser.phone);
-              return {
-                ok: true,
-                user: {
-                  ...existingUser,
-                  is_vip: Boolean(existingUser.is_admin) || isEffectiveVip(existingUser),
-                },
-                serverConnected: true,
-              };
-            }
+      if (!checkErr) {
+        serverConnected = true;
+        if (existing && existing.length > 0) {
+          const existingUser = existing[0] as AppUser;
+          if (existingUser.password === 'google') {
+            saveGooglePhoneMap(cleanEmail, existingUser.phone);
             return {
-              ok: false,
-              error: "Bu raqam allaqachon ro'yxatdan o'tgan",
+              ok: true,
+              user: {
+                ...existingUser,
+                is_vip: Boolean(existingUser.is_admin) || isEffectiveVip(existingUser),
+              },
               serverConnected: true,
             };
           }
+          return {
+            ok: false,
+            error: "Bu raqam allaqachon ro'yxatdan o'tgan",
+            serverConnected: true,
+          };
+        }
+      }
+
+      // If an earlier Google record exists without a phone (e.g. phone === cleanEmail), update it
+      const { data: existingByEmail } = await supabase
+        .from('forex_users')
+        .select('*')
+        .or(`phone.eq.${cleanEmail},telegram.ilike.%${cleanEmail}%`)
+        .limit(1);
+
+      if (existingByEmail && existingByEmail.length > 0 && !hasSavedPhone(existingByEmail[0].phone)) {
+        const targetRow = existingByEmail[0] as AppUser;
+        const updateQuery = targetRow.id
+          ? supabase
+              .from('forex_users')
+              .update({
+                phone: storedPhone,
+                name: cleanName,
+                telegram: storedTelegram,
+              })
+              .eq('id', targetRow.id)
+          : supabase
+              .from('forex_users')
+              .update({
+                phone: storedPhone,
+                name: cleanName,
+                telegram: storedTelegram,
+              })
+              .eq('phone', targetRow.phone);
+
+        const { data: updatedRows, error: updateErr } = await updateQuery.select('*').limit(1);
+        if (!updateErr) {
+          serverConnected = true;
+          const updatedUser: AppUser = (updatedRows && updatedRows[0]) || {
+            ...targetRow,
+            phone: storedPhone,
+            name: cleanName,
+            telegram: storedTelegram,
+          };
+          saveGooglePhoneMap(cleanEmail, updatedUser.phone);
+          const local = getLocalUsers().filter(
+            (u) => u.phone !== targetRow.phone && u.phone !== updatedUser.phone
+          );
+          saveLocalUsers([updatedUser, ...local]);
+          return { ok: true, user: updatedUser, serverConnected: true };
         }
       }
 
@@ -1400,6 +1440,6 @@ export async function registerGoogleUser(params: {
     created_at: new Date().toISOString(),
   };
   saveGooglePhoneMap(cleanEmail, storedPhone);
-  saveLocalUsers([newLocalUser, ...localUsers.filter((u) => u.phone !== storedPhone)]);
+  saveLocalUsers([newLocalUser, ...localUsers.filter((u) => u.phone !== storedPhone && u.phone !== cleanEmail)]);
   return { ok: true, user: newLocalUser, serverConnected };
 }

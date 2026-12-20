@@ -39,7 +39,8 @@ import {
   signOutSupabaseAuth,
   findUserByGoogleEmail,
   registerGoogleUser,
-  GOOGLE_DISABLED_UZ_MSG,
+  hasSavedPhone,
+  normalizePhoneDigits,
   GOOGLE_AUTH_ERROR_UZ_MSG,
 } from './supabaseClient';
 
@@ -456,6 +457,9 @@ export default function App() {
     freeDailyLimitRef.current = freeDailyLimit;
   }, [freeDailyLimit]);
 
+  const syncedGoogleEmailRef = useRef<string>('');
+  const googleSyncInFlightRef = useRef<boolean>(false);
+
   // Google OAuth session detection on startup & auth state changes
   useEffect(() => {
     let mounted = true;
@@ -470,53 +474,69 @@ export default function App() {
       return String(raw).trim() || 'Trader';
     };
 
-    const syncGoogleSession = async (sessionUser: { email?: string | null; user_metadata?: Record<string, any> } | null | undefined) => {
+    const syncGoogleSession = async (
+      sessionUser: { email?: string | null; user_metadata?: Record<string, any> } | null | undefined,
+      force = false
+    ) => {
       if (!mounted || !sessionUser?.email) return;
       const email = sessionUser.email.trim().toLowerCase();
-      const googleName = extractGoogleName(sessionUser.user_metadata, email);
-
-      const lookup = await findUserByGoogleEmail(email);
-      if (!mounted) return;
-      if (lookup.serverConnected) setServerConnected(true);
-
-      if (lookup.blocked) {
-        setAuthError('Akkauntingiz bloklangan');
-        await signOutSupabaseAuth();
-        setPendingGoogleUser(null);
-        setIsLoggedIn(false);
+      if (!force && (googleSyncInFlightRef.current || syncedGoogleEmailRef.current === email)) {
         return;
       }
+      googleSyncInFlightRef.current = true;
+      syncedGoogleEmailRef.current = email;
 
-      if (lookup.user) {
-        const found = lookup.user;
-        const usedToday = Number(found.analyses_today || 0);
-        const rawTg = found.telegram || '';
-        const cleanTg = rawTg.replace(/\s*\([^)]*@[^)]*\)\s*$/, '').trim();
-        setUserProfile({
-          phone: found.phone,
-          name: found.name || googleName,
-          email,
-          telegram: cleanTg === email ? '' : cleanTg,
-          isVip: isEffectiveVip(found),
-          vipUntil: found.vip_until || null,
-          isAdmin: Boolean(found.is_admin || isAdminPhone(found.phone)),
-          freeAnalysesToday: Math.max(0, freeDailyLimitRef.current - usedToday),
-          lastDate: new Date().toDateString(),
-        });
-        setEarlyWarningSettings((prev) => ({
-          ...prev,
-          enabled: Boolean(found.razgon_alert),
-          telegramUsername: (cleanTg && cleanTg !== email ? cleanTg : prev.telegramUsername),
-        }));
-        setPendingGoogleUser(null);
-        setAuthError('');
-        setIsLoggedIn(true);
-      } else {
-        setPendingGoogleUser({ email, name: googleName });
-        setGooglePhoneInput('+998 ');
-        setGoogleTelegramInput('');
-        setAuthError('');
-        setIsLoggedIn(false);
+      try {
+        const googleName = extractGoogleName(sessionUser.user_metadata, email);
+        const lookup = await findUserByGoogleEmail(email);
+        if (!mounted) return;
+        if (lookup.serverConnected) setServerConnected(true);
+
+        if (lookup.blocked) {
+          setAuthError('Akkauntingiz bloklangan');
+          await signOutSupabaseAuth();
+          syncedGoogleEmailRef.current = '';
+          setPendingGoogleUser(null);
+          setIsLoggedIn(false);
+          return;
+        }
+
+        if (lookup.user && hasSavedPhone(lookup.user.phone)) {
+          const found = lookup.user;
+          const usedToday = Number(found.analyses_today || 0);
+          const rawTg = found.telegram || '';
+          const cleanTg = rawTg.replace(/\s*\([^)]*@[^)]*\)\s*$/, '').trim();
+          setUserProfile({
+            phone: found.phone,
+            name: found.name || googleName,
+            email,
+            telegram: cleanTg === email ? '' : cleanTg,
+            isVip: isEffectiveVip(found),
+            vipUntil: found.vip_until || null,
+            isAdmin: Boolean(found.is_admin || isAdminPhone(found.phone)),
+            freeAnalysesToday: Math.max(0, freeDailyLimitRef.current - usedToday),
+            lastDate: new Date().toDateString(),
+          });
+          setEarlyWarningSettings((prev) => ({
+            ...prev,
+            enabled: Boolean(found.razgon_alert),
+            telegramUsername: (cleanTg && cleanTg !== email ? cleanTg : prev.telegramUsername),
+          }));
+          setPendingGoogleUser(null);
+          setAuthError('');
+          setIsLoggedIn(true);
+        } else {
+          const existingTg = (lookup.user?.telegram || '')
+            .replace(/\s*\([^)]*@[^)]*\)\s*$/, '')
+            .trim();
+          setPendingGoogleUser({ email, name: lookup.user?.name || googleName });
+          setGooglePhoneInput('+998 ');
+          setGoogleTelegramInput(existingTg === email ? '' : existingTg);
+          setAuthError('');
+          setIsLoggedIn(false);
+        }
+      } finally {
+        googleSyncInFlightRef.current = false;
       }
     };
 
@@ -525,7 +545,7 @@ export default function App() {
       const searchParams = new URLSearchParams(window.location.search);
       const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
       if (searchParams.get('error') || hashParams.get('error')) {
-        setAuthError(GOOGLE_DISABLED_UZ_MSG);
+        setAuthError(GOOGLE_AUTH_ERROR_UZ_MSG);
         window.history.replaceState({}, document.title, window.location.pathname);
       }
     } catch {
@@ -545,8 +565,12 @@ export default function App() {
         // ignore session fetch errors
       });
 
-    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (session?.user) {
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT') {
+        syncedGoogleEmailRef.current = '';
+        return;
+      }
+      if ((event === 'SIGNED_IN' || event === 'INITIAL_SESSION') && session?.user) {
         void syncGoogleSession(session.user);
       }
     });
@@ -1533,28 +1557,28 @@ export default function App() {
     e.preventDefault();
     if (!pendingGoogleUser) return;
     setAuthError('');
-    const cleanDigits = googlePhoneInput.replace(/\D/g, '');
-    if (cleanDigits.length > 0 && cleanDigits !== '998' && cleanDigits.length < 9) {
+    const cleanDigits = normalizePhoneDigits(googlePhoneInput);
+    if (cleanDigits.length < 9 || cleanDigits === '998') {
       setAuthError("Telefon raqamni to'liq kiriting");
       return;
     }
 
     setAuthLoading(true);
     try {
-      const effectivePhone = cleanDigits.length >= 9 ? googlePhoneInput : '';
       const res = await registerGoogleUser({
         name: pendingGoogleUser.name,
         email: pendingGoogleUser.email,
-        phone: effectivePhone,
+        phone: googlePhoneInput,
         telegram: googleTelegramInput,
       });
       setServerConnected(res.serverConnected);
       if (!res.ok || !res.user) {
-        setAuthError(res.error || GOOGLE_DISABLED_UZ_MSG);
+        setAuthError(res.error || GOOGLE_AUTH_ERROR_UZ_MSG);
         return;
       }
 
       const created = res.user;
+      const usedToday = Number(created.analyses_today || 0);
       const cleanTg = (created.telegram || '')
         .replace(/\s*\([^)]*@[^)]*\)\s*$/, '')
         .trim();
@@ -1566,7 +1590,7 @@ export default function App() {
         isVip: isEffectiveVip(created),
         vipUntil: created.vip_until || null,
         isAdmin: Boolean(created.is_admin || isAdminPhone(created.phone)),
-        freeAnalysesToday: freeDailyLimit,
+        freeAnalysesToday: Math.max(0, freeDailyLimit - usedToday),
         lastDate: new Date().toDateString(),
       });
       setEarlyWarningSettings((prev) => ({
@@ -1581,12 +1605,14 @@ export default function App() {
   };
 
   const handleCancelGoogleProfile = async () => {
+    syncedGoogleEmailRef.current = '';
     await signOutSupabaseAuth();
     setPendingGoogleUser(null);
     setAuthError('');
   };
 
   const handleLogout = () => {
+    syncedGoogleEmailRef.current = '';
     void signOutSupabaseAuth();
     setIsLoggedIn(false);
     setActiveTab('home');
@@ -1941,6 +1967,7 @@ export default function App() {
                     onChange={(e) => setGooglePhoneInput(e.target.value)}
                     className="w-full bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 py-3 text-sm text-white focus:outline-none focus:border-amber-500 transition-colors"
                     placeholder="+998 90 123 45 67"
+                    required
                   />
                 </div>
               </div>
