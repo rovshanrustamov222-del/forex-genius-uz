@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "app.vercel.forex_genius_uz.twa",
+    "sha256_cert_fingerprints": ["A8:42:55:38:84:0B:B1:32:63:A4:FC:EF:A9:F9:13:4D:01:2B:99:1A:49:E4:73:07:3E:6C:41:0D:B9:B5:E6:95"]
+  }
+}]
