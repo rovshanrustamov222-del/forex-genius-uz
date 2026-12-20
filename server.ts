@@ -100,6 +100,11 @@ async function startServer() {
         return res.status(400).json({ success: false, error: 'Avval grafik skrinshotini yuklang' });
       }
 
+      const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+      if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+        return res.json({ success: false, comingSoon: true, error: 'Grafik tahlil tez orada' });
+      }
+
       // Extract base64 and mime type
       const matches = image.match(/^data:(image\/[a-zA-Z+]+);base64,(.+)$/);
       let mimeType = 'image/jpeg';
@@ -188,6 +193,10 @@ async function startServer() {
 
       res.json({ success: true, analysis: analysisResult });
     } catch (error: any) {
+      const msg = String(error?.message || error || '').toLowerCase();
+      if (msg.includes('api key') || msg.includes('api_key') || msg.includes('unauthorized') || error?.status === 401 || error?.status === 403) {
+        return res.json({ success: false, comingSoon: true, error: 'Grafik tahlil tez orada' });
+      }
       return handleGeminiError(res, error, 'Real Gemini Vision Error');
     }
   });

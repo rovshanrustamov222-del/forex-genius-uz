@@ -21,7 +21,7 @@ import {
   saveLocalRazgonTrades,
   saveRazgonTrade,
 } from './supabaseClient';
-import { fetchPublicCandles } from './marketData';
+import { getStoredPriceHistory, computeLocalRobotSignal } from './marketData';
 
 export type RiskMode = 'Ehtiyotkor' | "O'rtacha" | 'Agressiv';
 
@@ -307,116 +307,43 @@ export default function DepozitRazgon({
 
     setIsFindingSignal(true);
     try {
-      // 1. Fetch real candles (Coinbase for BTC/ETH, backend or localStorage ticks for XAU/FX)
-      let candles: any[] = [];
-      let candleSource = 'Jonli tiklar';
-      try {
-        const cRes = await fetchPublicCandles(pair, defaultTf || 'M15');
-        candles = cRes.candles;
-        candleSource = cRes.source || 'Jonli tiklar';
-      } catch {
-        // continue gracefully
-      }
-
-      const last50 = candles.slice(-50);
-      const highs = last50.map((c) => Number(c.high)).filter((n) => Number.isFinite(n));
-      const lows = last50.map((c) => Number(c.low)).filter((n) => Number.isFinite(n));
-      const highestHigh = highs.length ? Math.max(...highs) : livePrice;
-      const lowestLow = lows.length ? Math.min(...lows) : livePrice;
-
-      // Compute realistic ATR, trend, last 5 candle direction, support & resistance
-      let atrSum = 0;
-      let atrCount = 0;
-      for (let i = 1; i < last50.length; i++) {
-        const cur = last50[i];
-        const prev = last50[i - 1];
-        const tr = Math.max(
-          Number(cur.high) - Number(cur.low),
-          Math.abs(Number(cur.high) - Number(prev.close)),
-          Math.abs(Number(cur.low) - Number(prev.close))
-        );
-        if (Number.isFinite(tr)) {
-          atrSum += tr;
-          atrCount++;
-        }
-      }
-      const atr = atrCount > 0 ? Number((atrSum / atrCount).toFixed(pair === 'EURUSD' ? 5 : 2)) : 0;
-
-      const recent20 = last50.slice(-20);
-      const rHighs = recent20.map((c) => Number(c.high)).filter((n) => Number.isFinite(n));
-      const rLows = recent20.map((c) => Number(c.low)).filter((n) => Number.isFinite(n));
-      const resistance = rHighs.length ? Math.max(...rHighs) : highestHigh;
-      const support = rLows.length ? Math.min(...rLows) : lowestLow;
-
-      const last5 = last50.slice(-5);
-      const bullCount = last5.filter((c) => Number(c.close) >= Number(c.open)).length;
-      const bearCount = last5.length - bullCount;
-      const last5Direction =
-        last5.length === 0
-          ? "Noma'lum"
-          : bullCount >= 4
-          ? `Kuchli o'sish (${bullCount} bull / ${bearCount} bear)`
-          : bearCount >= 4
-          ? `Kuchli tushish (${bearCount} bear / ${bullCount} bull)`
-          : `Aralash (${bullCount} bull / ${bearCount} bear)`;
-
-      const firstClose = last50.length ? Number(last50[0].close) : livePrice;
-      const changePct = firstClose > 0 ? Number((((livePrice - firstClose) / firstClose) * 100).toFixed(2)) : 0;
-      const trend = changePct > 0.15 ? "O'suvchi (Bullish)" : changePct < -0.15 ? 'Tushuvchi (Bearish)' : 'Yonlama (Ranging)';
-
-      // 2. Call real Gemini robot analysis with recommended stage lot
+      const historyMap = getStoredPriceHistory();
+      const pairTicks = Array.isArray(historyMap?.[pair]) ? historyMap[pair] : [];
       const recLot = activeStage ? activeStage.lot.toFixed(2) : '0.01';
-      const res = await fetch('/api/robot-analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          pair,
-          livePrice,
-          candles: last50,
-          highestHigh,
-          lowestLow,
-          support,
-          resistance,
-          atr,
-          last5Direction,
-          trend,
-          changePct,
-          strategy: defaultStrategy || 'SMC / ICT',
-          timeframe: defaultTf || 'M15',
-          risk: riskMode,
-          lot: recLot,
-          candleSource,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data?.success || !data?.analysis) {
-        setSignalNotice(data?.error || "AI ulanmadi, qayta urinib ko'ring");
+      const localRes = computeLocalRobotSignal(pair, livePrice, pairTicks, defaultStrategy || 'SMC / ICT');
+
+      if (!localRes.ready) {
+        setSignalNotice(localRes.statusMessage);
         return;
       }
 
-      const analysis = data.analysis;
-      const conf = Number(analysis.confidence || 0);
-      const sigType = String(analysis.signal || '').toUpperCase();
-
-      // Strictly require confidence >= 75% and actionable BUY/SELL
-      if (conf < 75 || (sigType !== 'BUY' && sigType !== 'SELL')) {
+      if (localRes.signal !== 'BUY' && localRes.signal !== 'SELL') {
         setSignalNotice("Hozir razgon uchun kuchli signal yo'q, kuting");
         return;
       }
 
       const found = {
-        ...analysis,
+        pair: localRes.pair,
+        signal: localRes.signal,
+        confidence: localRes.confidence,
+        entry: localRes.triggerPrice,
+        stopLoss: localRes.stopLoss,
+        takeProfit1: localRes.takeProfit1,
+        takeProfit2: localRes.takeProfit2,
+        takeProfit3: localRes.takeProfit3,
+        riskReward: localRes.riskReward,
+        strategy: defaultStrategy || 'SMC / ICT',
+        strategyElements: localRes.strategyElements,
+        reason: localRes.reason,
         recommendedLot: recLot,
         stageNumber: activeStage?.stage || 1,
-        livePrice: String(livePrice),
+        livePrice: localRes.triggerPrice,
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
       };
       setRazgonRobotSignal(found);
       if (onSignalFound) {
         onSignalFound(found);
       }
-    } catch {
-      setSignalNotice("AI ulanmadi, qayta urinib ko'ring");
     } finally {
       setIsFindingSignal(false);
     }
@@ -823,7 +750,7 @@ export default function DepozitRazgon({
           <RefreshCw className={`w-4 h-4 ${isFindingSignal ? 'animate-spin' : ''}`} />
           <span>
             {isFindingSignal
-              ? "🤖 AI 75%+ kuchli signal izlayapti..."
+              ? "Lokal indikatorlar hisoblanmoqda..."
               : 'Razgon uchun signal topish'}
           </span>
         </button>

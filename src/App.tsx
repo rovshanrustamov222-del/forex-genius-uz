@@ -23,7 +23,8 @@ import {
   saveStoredPriceHistory,
   fetchPublicLivePrices,
   fetchCryptoPrices,
-  fetchPublicCandles,
+  buildOneMinuteCandlesFromTicks,
+  computeLocalRobotSignal,
   computeLiveRazgonStatus,
   TickerItem,
   PriceTick,
@@ -298,10 +299,11 @@ export default function App() {
   const [scanStatusText, setScanStatusText] = useState('XAUUSD tekshirilmoqda...');
   const [isRobotAnalyzing, setIsRobotAnalyzing] = useState(false);
   const [robotError, setRobotError] = useState<string>('');
+  const [robotHistoryNotice, setRobotHistoryNotice] = useState<string>('');
   const [robotCandles, setRobotCandles] = useState<Array<{ time: string; open: number; high: number; low: number; close: number }>>([]);
   const [robotCandlesPair, setRobotCandlesPair] = useState<string>('XAUUSD');
-  const [robotCandlesTf, setRobotCandlesTf] = useState<string>('M15');
-  const [robotCandlesSource, setRobotCandlesSource] = useState<string>('');
+  const [robotCandlesTf, setRobotCandlesTf] = useState<string>('1m');
+  const [robotCandlesSource, setRobotCandlesSource] = useState<string>('Lokal tiklar');
   const [robotCandlesStatus, setRobotCandlesStatus] = useState<'idle' | 'loading' | 'success' | 'building' | 'error'>('idle');
   const [robotCandlesWarning, setRobotCandlesWarning] = useState<string>('');
   const [robotMode, setRobotMode] = useState<'normal' | 'razgon'>('normal');
@@ -791,158 +793,46 @@ export default function App() {
     return () => clearInterval(timer);
   }, [robotActive]);
 
-  const computeCandleMetrics = (
-    pair: string,
-    livePrice: number,
-    candles: Array<{ time: string; open: number; high: number; low: number; close: number }>,
-    fallbackHistory: Array<{ price: number; time: string }>
-  ) => {
-    const decimals = ['EURUSD', 'GBPUSD', 'AUDUSD'].includes(pair.toUpperCase()) ? 4 : 2;
-    const last50 = (Array.isArray(candles) ? candles : []).slice(-50);
-
-    if (last50.length >= 2) {
-      const highs = last50.map((c) => c.high);
-      const lows = last50.map((c) => c.low);
-      const highestHigh = Math.max(...highs, livePrice);
-      const lowestLow = Math.min(...lows, livePrice);
-
-      // Swing structure: compare first half vs second half highs/lows
-      const mid = Math.floor(last50.length / 2);
-      const firstHalf = last50.slice(0, mid);
-      const secondHalf = last50.slice(mid);
-      const firstHigh = Math.max(...firstHalf.map((c) => c.high));
-      const secondHigh = Math.max(...secondHalf.map((c) => c.high));
-      const firstLow = Math.min(...firstHalf.map((c) => c.low));
-      const secondLow = Math.min(...secondHalf.map((c) => c.low));
-
-      let trend = 'Yonlama / Konsolidatsiya';
-      if (secondHigh > firstHigh && secondLow > firstLow) {
-        trend = "O'sish trendi (Higher Highs / Higher Lows)";
-      } else if (secondHigh < firstHigh && secondLow < firstLow) {
-        trend = 'Pasayish trendi (Lower Highs / Lower Lows)';
-      } else if (secondHigh > firstHigh && secondLow < firstLow) {
-        trend = "Kengayuvchi diapazon / Yuqori o'zgaruvchanlik";
-      }
-
-      // Support & Resistance from recent candle pivots / lower-upper zones
-      const sortedLows = [...lows].sort((a, b) => a - b);
-      const sortedHighs = [...highs].sort((a, b) => a - b);
-      const support = sortedLows[Math.floor(sortedLows.length * 0.15)] ?? lowestLow;
-      const resistance = sortedHighs[Math.min(sortedHighs.length - 1, Math.floor(sortedHighs.length * 0.85))] ?? highestHigh;
-
-      // 14-period ATR (Average True Range)
-      const trueRanges: number[] = [];
-      for (let i = 1; i < last50.length; i++) {
-        const cur = last50[i];
-        const prevClose = last50[i - 1].close;
-        const tr = Math.max(
-          cur.high - cur.low,
-          Math.abs(cur.high - prevClose),
-          Math.abs(cur.low - prevClose)
-        );
-        trueRanges.push(tr);
-      }
-      const atrSlice = trueRanges.slice(-14);
-      const atrVal = atrSlice.length > 0 ? atrSlice.reduce((a, b) => a + b, 0) / atrSlice.length : 0;
-      const atrPct = livePrice > 0 ? (atrVal / livePrice) * 100 : 0;
-
-      // Last 5 candles direction
-      const last5 = last50.slice(-5);
-      let bullCount = 0;
-      let bearCount = 0;
-      const seq = last5.map((c) => {
-        if (c.close >= c.open) {
-          bullCount++;
-          return 'YASHIL';
-        }
-        bearCount++;
-        return 'QIZIL';
-      });
-      const last5Direction = `${bullCount} yashil, ${bearCount} qizil (${seq.join(' → ')})`;
-
-      const firstOpen = last50[0].open;
-      const changePctNum = firstOpen > 0 ? ((livePrice - firstOpen) / firstOpen) * 100 : 0;
-
-      return {
-        last50,
-        recentTicks: (Array.isArray(fallbackHistory) ? fallbackHistory : []).slice(-50),
-        highestHigh: highestHigh.toFixed(decimals),
-        lowestLow: lowestLow.toFixed(decimals),
-        support: support.toFixed(decimals),
-        resistance: resistance.toFixed(decimals),
-        atr: `${atrVal.toFixed(decimals)} (${atrPct.toFixed(3)}%)`,
-        last5Direction,
-        changePct: `${changePctNum >= 0 ? '+' : ''}${changePctNum.toFixed(3)}%`,
-        trend,
-        count: last50.length,
-      };
-    }
-
-    // Fallback: collected live price ticks
-    const recentTicks = (Array.isArray(fallbackHistory) ? fallbackHistory : []).slice(-50);
-    const prices = recentTicks.map((h) => Number(h.price)).filter((n) => Number.isFinite(n) && n > 0);
-    if (prices.length === 0) prices.push(livePrice);
-    const high = Math.max(...prices, livePrice);
-    const low = Math.min(...prices, livePrice);
-    const sorted = [...prices].sort((a, b) => a - b);
-    const q20 = sorted[Math.floor(sorted.length * 0.2)] ?? low;
-    const q80 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.8))] ?? high;
-    const first = prices[0];
-    const changePctNum = first > 0 ? ((livePrice - first) / first) * 100 : 0;
-
-    return {
-      last50: [],
-      recentTicks,
-      highestHigh: high.toFixed(decimals),
-      lowestLow: low.toFixed(decimals),
-      support: q20.toFixed(decimals),
-      resistance: q80.toFixed(decimals),
-      atr: `${(high - low).toFixed(decimals)} (tik diapazon)`,
-      last5Direction: 'Jonli tiklardan hisoblandi',
-      changePct: `${changePctNum >= 0 ? '+' : ''}${changePctNum.toFixed(3)}%`,
-      trend: changePctNum > 0.05 ? "Ko'tarilish (Bullish)" : changePctNum < -0.05 ? 'Pasayish (Bearish)' : 'Yonlama / Konsolidatsiya',
-      count: recentTicks.length,
-    };
+  const getTicksForPair = (pair: string): PriceTick[] => {
+    const sym = pair.toUpperCase();
+    const stateTicks = Array.isArray(priceHistory?.[sym]) ? priceHistory[sym] : [];
+    const storedTicks = Array.isArray(getStoredPriceHistory()?.[sym]) ? getStoredPriceHistory()[sym] : [];
+    return stateTicks.length >= storedTicks.length ? stateTicks : storedTicks;
   };
 
-  const fetchRobotCandles = async (pair: string, tf: string) => {
-    setRobotCandlesStatus('loading');
-    setRobotCandlesWarning('');
-    try {
-      const res = await fetchPublicCandles(pair, tf);
-      setRobotCandles(res.candles);
-      setRobotCandlesPair(pair);
-      setRobotCandlesTf(tf);
-      setRobotCandlesSource(res.source);
+  const fetchRobotCandles = async (pair: string, _tf?: string) => {
+    const ticks = getTicksForPair(pair);
+    const candles = buildOneMinuteCandlesFromTicks(pair, ticks);
+    setRobotCandles(candles);
+    setRobotCandlesPair(pair);
+    setRobotCandlesTf('1m');
+    setRobotCandlesSource('Lokal 1m shamlar');
 
-      if (res.buildingHistory) {
-        setRobotCandlesStatus('building');
-        setRobotCandlesWarning("Tarix yig'ilmoqda");
-        return { candles: res.candles, source: res.source };
-      }
-
-      setRobotCandlesStatus('success');
-      setRobotCandlesWarning('');
-      return { candles: res.candles, source: res.source };
-    } catch {
+    if (candles.length < 21) {
+      const msg = `Tarix yig'ilmoqda (${candles.length}/21 sham)`;
       setRobotCandlesStatus('building');
-      setRobotCandlesWarning("Tarix yig'ilmoqda");
-      return { candles: [], source: '' };
+      setRobotCandlesWarning(msg);
+      return { candles, source: 'Lokal 1m shamlar' };
     }
+
+    setRobotCandlesStatus('success');
+    setRobotCandlesWarning('');
+    return { candles, source: 'Lokal 1m shamlar' };
   };
 
-  // Preload real candle chart when viewing Robot tab or switching timeframe/pairs
+  // Preload 1-minute tick candles when viewing Robot tab or switching pairs/history
   useEffect(() => {
     if (activeTab !== 'robot') return;
     const previewPair = robotPairs[0] || 'XAUUSD';
-    fetchRobotCandles(previewPair, robotTf);
-  }, [activeTab, robotTf, robotPairs[0]]);
+    fetchRobotCandles(previewPair, '1m');
+  }, [activeTab, robotPairs[0], priceHistory]);
 
   const triggerRobotCheckRef = useRef<() => Promise<void>>(async () => {});
 
   const triggerRobotCheck = async () => {
     if (isRobotAnalyzing) return;
     setRobotError('');
+    setRobotHistoryNotice('');
 
     if (!appSettings.robot_global_active && !isAdmin) {
       setRobotError("Robot admin tomonidan vaqtincha to'xtatilgan");
@@ -1072,92 +962,51 @@ export default function App() {
       return;
     }
 
-    setScanStatusText(`📊 ${selectedRobotPair} ${robotTf} shamlar yuklanmoqda...`);
-
-    // 1. Fetch last 100 real candles before Gemini analysis
-    const candleRes = await fetchRobotCandles(selectedRobotPair, robotTf);
-    const metrics = computeCandleMetrics(
-      selectedRobotPair,
-      livePrice,
-      candleRes.candles,
-      priceHistory[selectedRobotPair] || []
-    );
-
-    setScanStatusText("🤖 AI bozorni tahlil qilyapti...");
-
+    // 🤖 100% LOCAL INDICATOR SIGNAL ENGINE (No Gemini API, no API key required)
+    setScanStatusText(`📊 ${selectedRobotPair} 1m shamlar va indikatorlar hisoblanmoqda...`);
     try {
-      const res = await fetch('/api/robot-analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          pair: selectedRobotPair,
-          livePrice,
-          candles: metrics.last50,
-          history: metrics.recentTicks,
-          highestHigh: metrics.highestHigh,
-          lowestLow: metrics.lowestLow,
-          support: metrics.support,
-          resistance: metrics.resistance,
-          atr: metrics.atr,
-          last5Direction: metrics.last5Direction,
-          trend: metrics.trend,
-          changePct: metrics.changePct,
-          candleSource: candleRes.source || 'Live ticks fallback',
-          strategy: robotStrategy,
-          timeframe: robotTf,
-          risk: robotRisk,
-          lot: robotLot,
-        }),
-      });
+      const ticks = getTicksForPair(selectedRobotPair);
+      const localRes = computeLocalRobotSignal(selectedRobotPair, livePrice, ticks, robotStrategy);
 
-      const contentType = res.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        throw new Error("AI ulanmadi, qayta urinib ko'ring");
-      }
+      setRobotCandles(localRes.candles);
+      setRobotCandlesPair(selectedRobotPair);
+      setRobotCandlesTf('1m');
+      setRobotCandlesSource('Lokal 1m shamlar');
 
-      const data = await res.json();
-      if (!res.ok || !data?.success || !data?.analysis) {
-        setRobotError(data?.error || "AI ulanmadi, qayta urinib ko'ring");
+      if (!localRes.ready) {
+        setRobotCandlesStatus('building');
+        setRobotCandlesWarning(localRes.statusMessage);
+        setRobotHistoryNotice(localRes.statusMessage);
+        setRobotError('');
         return;
       }
 
-      const result = data.analysis;
-      const validSignal = ['BUY', 'SELL', 'KUTISH'].includes(String(result.signal || '').toUpperCase())
-        ? String(result.signal).toUpperCase()
-        : '';
-
-      if (!validSignal || !result.stopLoss || !result.takeProfit1 || !result.reason) {
-        setRobotError("AI ulanmadi, qayta urinib ko'ring");
-        return;
-      }
-
-      const elements = Array.isArray(result.strategyElements)
-        ? result.strategyElements
-        : typeof result.strategyElements === 'string'
-        ? result.strategyElements.split(/[\n,]+/).map((s: string) => s.trim()).filter(Boolean)
-        : [];
+      setRobotCandlesStatus('success');
+      setRobotCandlesWarning('');
+      setRobotHistoryNotice('');
 
       const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const isKutilmoqda = localRes.signal === 'Kutilmoqda';
       const newSig = {
         id: Date.now(),
         time: nowStr,
-        pair: result.pair || selectedRobotPair,
-        timeframe: result.timeframe || robotTf,
-        candleCount: result.candleCount || metrics.count,
-        type: validSignal,
-        confidence: result.confidence ?? null,
-        entry: String(result.entry || livePrice),
-        livePrice: String(livePrice),
-        sl: String(result.stopLoss),
-        tp: String(result.takeProfit1),
-        tp1: String(result.takeProfit1),
-        tp2: String(result.takeProfit2 || '---'),
-        tp3: String(result.takeProfit3 || '---'),
-        riskReward: String(result.riskReward || '---'),
-        strategy: String(result.strategy || robotStrategy),
-        strategyElements: elements,
-        reason: String(result.reason),
-        status: validSignal === 'KUTISH' ? 'Kutilmoqda' : 'Ochiq',
+        pair: localRes.pair,
+        timeframe: '1m',
+        candleCount: localRes.candleCount,
+        type: localRes.signal,
+        confidence: localRes.confidence,
+        entry: localRes.triggerPrice,
+        livePrice: localRes.triggerPrice,
+        sl: localRes.stopLoss,
+        tp: localRes.takeProfit1,
+        tp1: localRes.takeProfit1,
+        tp2: localRes.takeProfit2,
+        tp3: localRes.takeProfit3,
+        riskReward: localRes.riskReward,
+        strategy: robotStrategy,
+        strategyElements: localRes.strategyElements,
+        reason: localRes.reason,
+        status: isKutilmoqda ? 'Kutilmoqda' : 'Ochiq',
         sourceTime: lastUpdateTime,
         sourceName: currentTicker?.source || dataSource,
       };
@@ -1169,10 +1018,10 @@ export default function App() {
         date: new Date().toISOString().replace('T', ' ').substring(0, 16),
         pair: newSig.pair,
         type: newSig.type,
-        result: newSig.type === 'KUTISH' ? 'KUTISH' : 'OCHIQ',
+        result: isKutilmoqda ? 'KUTILMOQDA' : 'OCHIQ',
         profit: 'Ochiq',
         entry: newSig.entry,
-        tf: newSig.timeframe,
+        tf: '1m',
         strategy: newSig.strategy,
         source: 'Robot 🤖',
       };
@@ -1193,11 +1042,10 @@ export default function App() {
         if (res.serverConnected) setServerConnected(true);
       });
 
-      setTopBannerAlert(`🤖 Yangi signal: ${newSig.pair} ${newSig.type} (Jonli narx: ${newSig.livePrice})`);
-      setTimeout(() => setTopBannerAlert(null), 5000);
-    } catch (err) {
-      console.warn('Robot check error:', err);
-      setRobotError("AI ulanmadi, qayta urinib ko'ring");
+      if (!isKutilmoqda) {
+        setTopBannerAlert(`🤖 Yangi signal: ${newSig.pair} ${newSig.type} (Jonli narx: ${newSig.livePrice})`);
+        setTimeout(() => setTopBannerAlert(null), 5000);
+      }
     } finally {
       setIsRobotAnalyzing(false);
     }
@@ -1863,11 +1711,17 @@ export default function App() {
           livePrices: livePricesMap,
         })
       });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        setIsScanning(false);
+        setUploadWarning('Grafik tahlil tez orada');
+        return;
+      }
       const data = await res.json();
       
       setIsScanning(false);
       if (!data.success || !data.analysis) {
-        setUploadWarning(data.error || "AI ulanmadi, qayta urinib ko'ring");
+        setUploadWarning(data.comingSoon || !res.ok ? 'Grafik tahlil tez orada' : (data.error || 'Grafik tahlil tez orada'));
         return;
       }
 
@@ -1908,9 +1762,9 @@ export default function App() {
         const usedToday = Math.max(0, freeDailyLimit - Math.max(0, userProfile.freeAnalysesToday - 1));
         incrementUserAnalysesToday(userProfile.phone, usedToday);
       }
-    } catch (err) {
+    } catch {
       setIsScanning(false);
-      setUploadWarning("AI ulanmadi, qayta urinib ko'ring");
+      setUploadWarning('Grafik tahlil tez orada');
     }
   };
 
@@ -2752,8 +2606,16 @@ export default function App() {
                   </div>
                 )}
                 {uploadWarning && (
-                  <div className="mt-2 text-xs text-red-400 font-bold flex items-center gap-1.5 bg-red-950/30 border border-red-500/30 px-3 py-2 rounded-xl">
-                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <div className={`mt-2 text-xs font-bold flex items-center gap-1.5 px-3 py-2 rounded-xl border ${
+                    uploadWarning === 'Grafik tahlil tez orada'
+                      ? 'text-amber-300 bg-amber-500/10 border-amber-500/30'
+                      : 'text-red-400 bg-red-950/30 border-red-500/30'
+                  }`}>
+                    {uploadWarning === 'Grafik tahlil tez orada' ? (
+                      <Clock className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                    )}
                     <span>{uploadWarning}</span>
                   </div>
                 )}
@@ -3088,7 +2950,7 @@ export default function App() {
                       <RefreshCw className={`w-4 h-4 ${isRobotAnalyzing ? 'animate-spin' : ''}`} />
                       <span>
                         {isRobotAnalyzing
-                          ? "AI tahlil qilyapti..."
+                          ? "Hisoblanmoqda..."
                           : liveStatus === 'success'
                           ? 'Hozir tekshirish'
                           : 'Narx yuklanmoqda'}
@@ -3099,13 +2961,20 @@ export default function App() {
                   {isRobotAnalyzing && (
                     <div className="bg-zinc-950 p-4 rounded-2xl border border-amber-500/50 text-xs text-amber-300 font-extrabold flex items-center justify-center gap-3 shadow-lg shadow-amber-500/10 animate-pulse">
                       <RefreshCw className="w-4 h-4 animate-spin text-amber-400" />
-                      <span>🤖 AI bozorni tahlil qilyapti...</span>
+                      <span>🤖 Lokal indikatorlar hisoblanmoqda...</span>
+                    </div>
+                  )}
+
+                  {robotHistoryNotice && !isRobotAnalyzing && (
+                    <div className="bg-amber-500/10 p-3.5 rounded-2xl border border-amber-500/30 text-xs text-amber-300 font-bold flex items-center justify-center gap-2">
+                      <Clock className="w-4 h-4 shrink-0" />
+                      <span>{robotHistoryNotice}</span>
                     </div>
                   )}
 
                   {robotError && !isRobotAnalyzing && (
-                    <div className="bg-red-950/40 p-3.5 rounded-2xl border border-red-500/40 text-xs text-red-400 font-bold flex items-center justify-center gap-2">
-                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <div className="bg-amber-500/10 p-3.5 rounded-2xl border border-amber-500/30 text-xs text-amber-300 font-bold flex items-center justify-center gap-2">
+                      <Clock className="w-4 h-4 shrink-0" />
                       <span>{robotError}</span>
                     </div>
                   )}
@@ -3121,22 +2990,13 @@ export default function App() {
                   <div className="flex items-center justify-center pt-1">
                     {robotCandlesStatus === 'success' && robotCandles.length > 0 ? (
                       <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[11px] font-bold">
-                        📊 {Math.min(50, robotCandles.length)} ta {robotCandlesTf} sham yuklandi
+                        📊 {Math.min(50, robotCandles.length)} ta 1m sham yuklandi
                       </span>
-                    ) : robotCandlesStatus === 'building' ? (
+                    ) : (
                       <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[11px] font-bold">
-                        <Clock className="w-3 h-3" /> {robotCandlesWarning || "Tarix yig'ilmoqda"}
-                        {robotCandles.length > 0 ? ` (${robotCandles.length} ta sham)` : ''}
+                        <Clock className="w-3 h-3" /> {`Tarix yig'ilmoqda (${robotCandles.length}/21 sham)`}
                       </span>
-                    ) : robotCandlesStatus === 'loading' ? (
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-400 text-[11px] font-bold">
-                        <RefreshCw className="w-3 h-3 animate-spin" /> Shamlar yuklanmoqda...
-                      </span>
-                    ) : robotCandlesStatus === 'error' ? (
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[11px] font-bold">
-                        <Clock className="w-3 h-3" /> Tarix yig'ilmoqda
-                      </span>
-                    ) : null}
+                    )}
                   </div>
                 </div>
 
@@ -3499,7 +3359,7 @@ export default function App() {
                               </div>
                             </div>
                             <span className={`text-[10px] font-bold px-2.5 py-1 rounded-lg ${
-                              sigType === 'KUTISH'
+                              sigType === 'KUTISH' || sigType === 'KUTILMOQDA'
                                 ? 'text-amber-400 bg-amber-500/10 border border-amber-500/30'
                                 : 'text-emerald-400 bg-emerald-500/10 border border-emerald-500/30'
                             }`}>

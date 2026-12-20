@@ -735,3 +735,301 @@ export function computeLiveRazgonStatus(
   };
 }
 
+export function buildOneMinuteCandlesFromTicks(pair: string, ticks: PriceTick[]): CandleItem[] {
+  const valid = (Array.isArray(ticks) ? ticks : []).filter(
+    (t) => typeof t?.price === 'number' && Number.isFinite(t.price) && t.price > 0
+  );
+  if (valid.length === 0) return [];
+
+  const decimals = getDecimals(pair);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const formatMinuteTime = (minuteKey: number, fallbackTime: string) => {
+    if (minuteKey <= 0) return fallbackTime || '--:--';
+    const d = new Date(minuteKey * 60000);
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const buckets = new Map<number, { time: string; prices: number[] }>();
+  valid.forEach((tick, idx) => {
+    const bucketKey =
+      typeof tick.ts === 'number' && Number.isFinite(tick.ts) && tick.ts > 0
+        ? Math.floor(tick.ts / 60000)
+        : -(valid.length - idx);
+    const existing = buckets.get(bucketKey);
+    if (existing) {
+      existing.prices.push(tick.price);
+    } else {
+      buckets.set(bucketKey, {
+        time: formatMinuteTime(bucketKey, tick.time),
+        prices: [tick.price],
+      });
+    }
+  });
+
+  const sortedKeys = Array.from(buckets.keys()).sort((a, b) => a - b);
+  const candles: CandleItem[] = sortedKeys.map((k) => {
+    const b = buckets.get(k)!;
+    const open = Number(b.prices[0].toFixed(decimals));
+    const close = Number(b.prices[b.prices.length - 1].toFixed(decimals));
+    const high = Number(Math.max(...b.prices).toFixed(decimals));
+    const low = Number(Math.min(...b.prices).toFixed(decimals));
+    return { time: b.time, open, high, low, close };
+  });
+
+  return candles.slice(-100);
+}
+
+function calcEmaSeries(values: number[], period: number): number[] {
+  if (values.length === 0) return [];
+  const k = 2 / (period + 1);
+  const result = new Array<number>(values.length);
+
+  if (values.length >= period) {
+    let sum = 0;
+    for (let i = 0; i < period; i++) sum += values[i];
+    let ema = sum / period;
+    for (let i = 0; i < period; i++) result[i] = ema;
+    for (let i = period; i < values.length; i++) {
+      ema = values[i] * k + ema * (1 - k);
+      result[i] = ema;
+    }
+  } else {
+    let ema = values[0];
+    result[0] = ema;
+    for (let i = 1; i < values.length; i++) {
+      ema = values[i] * k + ema * (1 - k);
+      result[i] = ema;
+    }
+  }
+  return result;
+}
+
+function calcRsi14(closes: number[]): number {
+  if (closes.length < 15) return 50;
+  let gainSum = 0;
+  let lossSum = 0;
+  for (let i = 1; i <= 14; i++) {
+    const diff = closes[i] - closes[i - 1];
+    if (diff >= 0) gainSum += diff;
+    else lossSum += Math.abs(diff);
+  }
+  let avgGain = gainSum / 14;
+  let avgLoss = lossSum / 14;
+
+  for (let i = 15; i < closes.length; i++) {
+    const diff = closes[i] - closes[i - 1];
+    const gain = diff > 0 ? diff : 0;
+    const loss = diff < 0 ? Math.abs(diff) : 0;
+    avgGain = (avgGain * 13 + gain) / 14;
+    avgLoss = (avgLoss * 13 + loss) / 14;
+  }
+
+  if (avgLoss === 0) return avgGain === 0 ? 50 : 100;
+  const rs = avgGain / avgLoss;
+  return 100 - 100 / (1 + rs);
+}
+
+function calcMacd(closes: number[]): { macdLine: number; signalLine: number; histogram: number } {
+  if (closes.length === 0) return { macdLine: 0, signalLine: 0, histogram: 0 };
+  const ema12 = calcEmaSeries(closes, 12);
+  const ema26 = calcEmaSeries(closes, 26);
+  const macdSeries = closes.map((_, i) => ema12[i] - ema26[i]);
+  const signalSeries = calcEmaSeries(macdSeries, 9);
+  const macdLine = macdSeries[macdSeries.length - 1] ?? 0;
+  const signalLine = signalSeries[signalSeries.length - 1] ?? 0;
+  return {
+    macdLine,
+    signalLine,
+    histogram: macdLine - signalLine,
+  };
+}
+
+export function getRobotSlTpOffsets(pair: string, livePrice: number): { slOffset: number; tpOffset: number } {
+  const sym = pair.toUpperCase();
+  if (sym === 'XAUUSD') return { slOffset: 1.2, tpOffset: 1.8 };
+  if (sym === 'BTCUSD') return { slOffset: 150, tpOffset: 225 };
+  if (sym === 'EURUSD') return { slOffset: 0.0012, tpOffset: 0.0018 };
+  if (sym === 'ETHUSD') {
+    return {
+      slOffset: Number((livePrice * 0.0015).toFixed(2)),
+      tpOffset: Number((livePrice * 0.00225).toFixed(2)),
+    };
+  }
+  if (sym === 'XAGUSD') {
+    return {
+      slOffset: Number((livePrice * 0.001).toFixed(2)),
+      tpOffset: Number((livePrice * 0.0015).toFixed(2)),
+    };
+  }
+  if (sym === 'GBPUSD' || sym === 'AUDUSD') {
+    return {
+      slOffset: Number((livePrice * 0.0011).toFixed(4)),
+      tpOffset: Number((livePrice * 0.00165).toFixed(4)),
+    };
+  }
+  if (sym === 'USDJPY') {
+    return {
+      slOffset: Number((livePrice * 0.0011).toFixed(2)),
+      tpOffset: Number((livePrice * 0.00165).toFixed(2)),
+    };
+  }
+  const decimals = getDecimals(sym);
+  return {
+    slOffset: Number((livePrice * 0.001).toFixed(decimals)),
+    tpOffset: Number((livePrice * 0.0015).toFixed(decimals)),
+  };
+}
+
+export interface LocalRobotSignalResult {
+  ready: boolean;
+  pair: string;
+  candleCount: number;
+  candles: CandleItem[];
+  statusMessage: string;
+  signal: 'BUY' | 'SELL' | 'Kutilmoqda';
+  confidence: number;
+  triggerPrice: string;
+  stopLoss: string;
+  takeProfit1: string;
+  takeProfit2: string;
+  takeProfit3: string;
+  riskReward: string;
+  ema9: number;
+  ema21: number;
+  rsi14: number;
+  macdLine: number;
+  signalLine: number;
+  strategyElements: string[];
+  reason: string;
+}
+
+export function computeLocalRobotSignal(
+  rawPair: string,
+  livePrice: number,
+  ticks: PriceTick[],
+  strategy = 'SMC / ICT'
+): LocalRobotSignalResult {
+  const pair = String(rawPair || 'XAUUSD').toUpperCase();
+  const decimals = getDecimals(pair);
+  const candles = buildOneMinuteCandlesFromTicks(pair, ticks);
+  const candleCount = candles.length;
+
+  if (candleCount < 21) {
+    return {
+      ready: false,
+      pair,
+      candleCount,
+      candles,
+      statusMessage: `Tarix yig'ilmoqda (${candleCount}/21 sham)`,
+      signal: 'Kutilmoqda',
+      confidence: 0,
+      triggerPrice: livePrice.toFixed(decimals),
+      stopLoss: '---',
+      takeProfit1: '---',
+      takeProfit2: '---',
+      takeProfit3: '---',
+      riskReward: '---',
+      ema9: livePrice,
+      ema21: livePrice,
+      rsi14: 50,
+      macdLine: 0,
+      signalLine: 0,
+      strategyElements: [],
+      reason: `Tarix yig'ilmoqda (${candleCount}/21 sham)`,
+    };
+  }
+
+  const closes = candles.map((c) => c.close);
+  const ema9Series = calcEmaSeries(closes, 9);
+  const ema21Series = calcEmaSeries(closes, 21);
+  const ema9 = ema9Series[ema9Series.length - 1];
+  const ema21 = ema21Series[ema21Series.length - 1];
+  const rsi14 = calcRsi14(closes);
+  const { macdLine, signalLine } = calcMacd(closes);
+
+  let signal: 'BUY' | 'SELL' | 'Kutilmoqda' = 'Kutilmoqda';
+  if (ema9 > ema21 && rsi14 >= 55 && rsi14 <= 70) {
+    signal = 'BUY';
+  } else if (ema9 < ema21 && rsi14 >= 30 && rsi14 <= 45) {
+    signal = 'SELL';
+  }
+
+  // Ishonch % from indicator agreement: EMA 40%, RSI 30%, MACD 30%
+  const evalSide: 'BUY' | 'SELL' =
+    signal === 'BUY' ? 'BUY' : signal === 'SELL' ? 'SELL' : ema9 >= ema21 ? 'BUY' : 'SELL';
+
+  const emaScore =
+    (evalSide === 'BUY' && ema9 > ema21) || (evalSide === 'SELL' && ema9 < ema21) ? 40 : 0;
+
+  let rsiScore = 0;
+  if (evalSide === 'BUY') {
+    rsiScore = rsi14 >= 55 && rsi14 <= 70 ? 30 : rsi14 >= 50 && rsi14 < 55 ? 15 : 0;
+  } else {
+    rsiScore = rsi14 >= 30 && rsi14 <= 45 ? 30 : rsi14 > 45 && rsi14 <= 50 ? 15 : 0;
+  }
+
+  let macdScore = 0;
+  if (evalSide === 'BUY') {
+    macdScore = macdLine > signalLine ? 30 : macdLine > 0 ? 15 : 0;
+  } else {
+    macdScore = macdLine < signalLine ? 30 : macdLine < 0 ? 15 : 0;
+  }
+
+  const confidence = Math.min(100, Math.max(0, Math.round(emaScore + rsiScore + macdScore)));
+
+  const { slOffset, tpOffset } = getRobotSlTpOffsets(pair, livePrice);
+  const triggerPrice = livePrice.toFixed(decimals);
+
+  let stopLoss = '---';
+  let takeProfit1 = '---';
+  let takeProfit2 = '---';
+  let takeProfit3 = '---';
+
+  if (signal === 'BUY') {
+    stopLoss = (livePrice - slOffset).toFixed(decimals);
+    takeProfit1 = (livePrice + tpOffset).toFixed(decimals);
+    takeProfit2 = (livePrice + tpOffset * 1.5).toFixed(decimals);
+    takeProfit3 = (livePrice + tpOffset * 2).toFixed(decimals);
+  } else if (signal === 'SELL') {
+    stopLoss = (livePrice + slOffset).toFixed(decimals);
+    takeProfit1 = (livePrice - tpOffset).toFixed(decimals);
+    takeProfit2 = (livePrice - tpOffset * 1.5).toFixed(decimals);
+    takeProfit3 = (livePrice - tpOffset * 2).toFixed(decimals);
+  }
+
+  const macdDecimals = decimals >= 4 ? 5 : 2;
+  const strategyElements = [
+    `EMA9 (${ema9.toFixed(decimals)}) ${ema9 > ema21 ? '>' : '<'} EMA21 (${ema21.toFixed(decimals)}) [${emaScore}/40%]`,
+    `RSI14: ${rsi14.toFixed(1)} [${rsiScore}/30%]`,
+    `MACD: ${macdLine.toFixed(macdDecimals)} / Sig: ${signalLine.toFixed(macdDecimals)} [${macdScore}/30%]`,
+  ];
+
+  const reason =
+    signal === 'Kutilmoqda'
+      ? `${candleCount} ta 1-daqiqalik sham bo'yicha EMA9 (${ema9.toFixed(decimals)}), EMA21 (${ema21.toFixed(decimals)}) va RSI14 (${rsi14.toFixed(1)}) to'liq tasdiq bermadi. Holat: Kutilmoqda (${strategy}).`
+      : `${candleCount} ta 1-daqiqalik sham bo'yicha EMA9 (${ema9.toFixed(decimals)}) ${signal === 'BUY' ? '>' : '<'} EMA21 (${ema21.toFixed(decimals)}), RSI14=${rsi14.toFixed(1)}, ishonch ${confidence}%. Trigger: ${triggerPrice}, SL: ${stopLoss}, TP: ${takeProfit1}.`;
+
+  return {
+    ready: true,
+    pair,
+    candleCount,
+    candles,
+    statusMessage: '',
+    signal,
+    confidence,
+    triggerPrice,
+    stopLoss,
+    takeProfit1,
+    takeProfit2,
+    takeProfit3,
+    riskReward: '1:1.5',
+    ema9,
+    ema21,
+    rsi14,
+    macdLine,
+    signalLine,
+    strategyElements,
+    reason,
+  };
+}
+
