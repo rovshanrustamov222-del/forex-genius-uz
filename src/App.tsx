@@ -31,7 +31,6 @@ import {
 } from './marketData';
 import {
   supabase,
-  SUPABASE_URL,
   SUPABASE_ANON_KEY,
   DEFAULT_SETTINGS,
   AppSettings,
@@ -389,6 +388,7 @@ export default function App() {
   const [selectedVipTariff, setSelectedVipTariff] = useState<VipTariffKey | null>(null);
   const [showCameraModal, setShowCameraModal] = useState(false);
   const [uploadWarning, setUploadWarning] = useState('');
+  const [uploadErrorDetail, setUploadErrorDetail] = useState('');
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
   // History state (remove fake XAUUSD < 3000)
@@ -1569,6 +1569,7 @@ export default function App() {
         }
         setAnalysisResult(null);
         setUploadWarning('');
+        setUploadErrorDetail('');
       };
       reader.readAsDataURL(file);
     }
@@ -1577,6 +1578,7 @@ export default function App() {
   const startCamera = async () => {
     setShowCameraModal(true);
     setUploadWarning('');
+    setUploadErrorDetail('');
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
       if (videoRef.current) {
@@ -1602,6 +1604,7 @@ export default function App() {
         setChartImage(dataUrl);
         setAnalysisResult(null);
         setUploadWarning('');
+        setUploadErrorDetail('');
       }
       const stream = videoRef.current.srcObject as MediaStream;
       stream?.getTracks().forEach(track => track.stop());
@@ -1625,6 +1628,7 @@ export default function App() {
 
     if (!chartImage && analyzeMode === 'normal') {
       setUploadWarning("Avval grafik skrinshotini yuklang");
+      setUploadErrorDetail('');
       return;
     }
 
@@ -1632,6 +1636,7 @@ export default function App() {
       const liveRz = computeLiveRazgonStatus(selectedPair, tickers, priceHistory);
       if (!liveRz.loaded) {
         setUploadWarning('Narx yuklanmoqda');
+        setUploadErrorDetail('');
         return;
       }
 
@@ -1641,6 +1646,7 @@ export default function App() {
       }
 
       setUploadWarning('');
+      setUploadErrorDetail('');
       setAnalysisResult(null);
 
       const hasSignal = liveRz.direction === 'BUY' || liveRz.direction === 'SELL';
@@ -1722,6 +1728,7 @@ export default function App() {
     }
 
     setUploadWarning('');
+    setUploadErrorDetail('');
     setIsScanning(true);
     setAnalysisResult(null);
     setRazgonResult(null);
@@ -1737,7 +1744,7 @@ export default function App() {
     try {
       const { imageBase64, mimeType } = await compressChartDataUrl(chartImage!);
 
-      const res = await fetch(`${SUPABASE_URL}/functions/v1/grafik-tahlil`, {
+      const res = await fetch('https://ytnkqvbvcedmfoiqlchg.supabase.co/functions/v1/grafik-tahlil', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1765,7 +1772,15 @@ export default function App() {
       setIsScanning(false);
 
       if (!res.ok || data?.success === false || data?.error) {
+        const serverErr =
+          (typeof data?.error === 'string' && data.error) ||
+          (typeof data?.message === 'string' && data.message) ||
+          (typeof data?.msg === 'string' && data.msg) ||
+          rawBody.trim() ||
+          res.statusText ||
+          'Server error';
         setUploadWarning("Tahlil qilib bo'lmadi, qayta urinib ko'ring");
+        setUploadErrorDetail(`HTTP ${res.status}: ${serverErr}`);
         return;
       }
 
@@ -1790,6 +1805,7 @@ export default function App() {
         const cleanText = textPayload.trim();
         if (!cleanText) {
           setUploadWarning("Tahlil qilib bo'lmadi, qayta urinib ko'ring");
+          setUploadErrorDetail(`HTTP ${res.status}: ${rawBody.trim() || "Bo'sh javob"}`);
           return;
         }
         const upper = cleanText.toUpperCase();
@@ -1836,6 +1852,7 @@ export default function App() {
         const obj = data?.analysis && typeof data.analysis === 'object' ? data.analysis : data;
         if (!obj || (typeof obj !== 'object') || (!obj.signal && !obj.reason && !obj.text && !obj.entry)) {
           setUploadWarning("Tahlil qilib bo'lmadi, qayta urinib ko'ring");
+          setUploadErrorDetail(`HTTP ${res.status}: ${rawBody.trim() || "Noto'g'ri javob formati"}`);
           return;
         }
 
@@ -1883,9 +1900,10 @@ export default function App() {
         const usedToday = Math.max(0, freeDailyLimit - Math.max(0, userProfile.freeAnalysesToday - 1));
         incrementUserAnalysesToday(userProfile.phone, usedToday);
       }
-    } catch {
+    } catch (err: any) {
       setIsScanning(false);
       setUploadWarning("Tahlil qilib bo'lmadi, qayta urinib ko'ring");
+      setUploadErrorDetail(err?.message ? String(err.message) : 'Tarmoq xatosi');
     }
   };
 
@@ -2727,17 +2745,24 @@ export default function App() {
                   </div>
                 )}
                 {uploadWarning && (
-                  <div className={`mt-2 text-xs font-bold flex items-center gap-1.5 px-3 py-2 rounded-xl border ${
-                    uploadWarning === 'Grafik tahlil tez orada'
-                      ? 'text-amber-300 bg-amber-500/10 border-amber-500/30'
-                      : 'text-red-400 bg-red-950/30 border-red-500/30'
-                  }`}>
-                    {uploadWarning === 'Grafik tahlil tez orada' ? (
-                      <Clock className="w-4 h-4 shrink-0" />
-                    ) : (
-                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <div className="mt-2 space-y-1">
+                    <div className={`text-xs font-bold flex items-center gap-1.5 px-3 py-2 rounded-xl border ${
+                      uploadWarning === 'Grafik tahlil tez orada'
+                        ? 'text-amber-300 bg-amber-500/10 border-amber-500/30'
+                        : 'text-red-400 bg-red-950/30 border-red-500/30'
+                    }`}>
+                      {uploadWarning === 'Grafik tahlil tez orada' ? (
+                        <Clock className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>{uploadWarning}</span>
+                    </div>
+                    {uploadErrorDetail && (
+                      <p className="text-[11px] text-zinc-400 px-2 font-mono break-all">
+                        {uploadErrorDetail}
+                      </p>
                     )}
-                    <span>{uploadWarning}</span>
                   </div>
                 )}
               </div>
