@@ -625,7 +625,7 @@ export default function App() {
     tickersRef.current = tickers;
   }, [tickers]);
 
-  // Direct independent fetch from free public APIs (Binance, Gold API, ER-API) with localStorage fallback
+  // Direct independent fetch from free public APIs (Coinbase/Kraken, Gold API, ER-API) with localStorage fallback
   const fetchLivePrices = async () => {
     if (priceFetchInFlightRef.current) return;
     priceFetchInFlightRef.current = true;

@@ -214,55 +214,27 @@ async function startServer() {
     let source = '';
 
     if (pair === 'BTCUSD' || pair === 'ETHUSD') {
-      const binanceSymbol = pair === 'BTCUSD' ? 'BTCUSDT' : 'ETHUSDT';
-      const binanceIntervalMap: Record<string, string> = {
-        M1: '1m',
-        M5: '5m',
-        M15: '15m',
-        M30: '30m',
-        H1: '1h',
-      };
-      const interval = binanceIntervalMap[timeframe] || '15m';
-      try {
-        const url = `https://api.binance.com/api/v3/klines?symbol=${binanceSymbol}&interval=${interval}&limit=100`;
-        const data = await fetchJsonWithTimeout(url, 8000);
-        if (Array.isArray(data) && data.length > 0) {
-          candles = data
-            .filter((row: any) => Array.isArray(row) && row.length >= 5)
-            .map((row: any) => {
-              const ts = Math.floor(Number(row[0]) / 1000);
-              const open = Number(Number(row[1]).toFixed(decimals));
-              const high = Number(Number(row[2]).toFixed(decimals));
-              const low = Number(Number(row[3]).toFixed(decimals));
-              const close = Number(Number(row[4]).toFixed(decimals));
-              return { time: formatCandleTime(ts), ts, open, high, low, close };
-            })
-            .filter((c) => Number.isFinite(c.ts) && Number.isFinite(c.open) && Number.isFinite(c.high) && Number.isFinite(c.low) && Number.isFinite(c.close))
-            .slice(-100);
-          source = 'Binance Klines';
-        }
-      } catch {
-        const cbPair = pair === 'BTCUSD' ? 'BTC-USD' : 'ETH-USD';
-        const url = `https://api.exchange.coinbase.com/products/${cbPair}/candles?granularity=${tfCfg.granularity}`;
-        const data = await fetchJsonWithTimeout(url, 8000);
-        if (!Array.isArray(data) || data.length === 0) {
-          throw new Error('Coinbase candles empty');
-        }
-        candles = data
-          .filter((row: any) => Array.isArray(row) && row.length >= 5)
-          .map((row: any) => {
-            const ts = Number(row[0]);
-            const low = Number(Number(row[1]).toFixed(decimals));
-            const high = Number(Number(row[2]).toFixed(decimals));
-            const open = Number(Number(row[3]).toFixed(decimals));
-            const close = Number(Number(row[4]).toFixed(decimals));
-            return { time: formatCandleTime(ts), ts, open, high, low, close };
-          })
-          .filter((c) => Number.isFinite(c.ts) && Number.isFinite(c.open) && Number.isFinite(c.high) && Number.isFinite(c.low) && Number.isFinite(c.close))
-          .sort((a, b) => a.ts - b.ts)
-          .slice(-100);
-        source = 'Coinbase Candles';
+      const cbPair = pair === 'BTCUSD' ? 'BTC-USD' : 'ETH-USD';
+      const cbGranularity = tfCfg.granularity === 1800 ? 900 : tfCfg.granularity;
+      const url = `https://api.exchange.coinbase.com/products/${cbPair}/candles?granularity=${cbGranularity}`;
+      const data = await fetchJsonWithTimeout(url, 8000);
+      if (!Array.isArray(data) || data.length === 0) {
+        throw new Error('Coinbase candles empty');
       }
+      candles = data
+        .filter((row: any) => Array.isArray(row) && row.length >= 5)
+        .map((row: any) => {
+          const ts = Number(row[0]);
+          const low = Number(Number(row[1]).toFixed(decimals));
+          const high = Number(Number(row[2]).toFixed(decimals));
+          const open = Number(Number(row[3]).toFixed(decimals));
+          const close = Number(Number(row[4]).toFixed(decimals));
+          return { time: formatCandleTime(ts), ts, open, high, low, close };
+        })
+        .filter((c) => Number.isFinite(c.ts) && Number.isFinite(c.open) && Number.isFinite(c.high) && Number.isFinite(c.low) && Number.isFinite(c.close))
+        .sort((a, b) => a.ts - b.ts)
+        .slice(-100);
+      source = 'Coinbase Candles';
     } else {
       const yahooSymbol = YAHOO_SYMBOL_MAP[pair];
       if (!yahooSymbol) {
@@ -1056,21 +1028,7 @@ Return ONLY raw valid JSON (no markdown, no extra text):
           throw new Error('Invalid Gold API payload');
         } catch (err: any) {
           errors.push(`XAU Gold API: ${err?.message || err}`);
-          // Fallback 1: Binance PAXGUSDT
-          try {
-            const data = await fetchJsonWithTimeout('https://api.binance.com/api/v3/ticker/24hr?symbol=PAXGUSDT');
-            const p = parseFloat(String(data?.lastPrice));
-            if (Number.isFinite(p) && p > 0) {
-              xauPrice = Number(p.toFixed(2));
-              const c = parseFloat(String(data?.priceChangePercent));
-              xauChange = Number.isFinite(c) ? Number(c.toFixed(2)) : null;
-              xauSource = 'Binance PAXG';
-              return;
-            }
-          } catch (e2: any) {
-            errors.push(`XAU Binance PAXG: ${e2?.message || e2}`);
-          }
-          // Fallback 2: CoinGecko PAXG
+          // Fallback: CoinGecko PAXG
           try {
             const data = await fetchJsonWithTimeout('https://api.coingecko.com/api/v3/simple/price?ids=pax-gold&vs_currencies=usd&include_24hr_change=true');
             const p = parseFloat(String(data?.['pax-gold']?.usd));
@@ -1100,30 +1058,14 @@ Return ONLY raw valid JSON (no markdown, no extra text):
       })();
 
       const fetchCrypto = async (
-        binanceSym: 'BTCUSDT' | 'ETHUSDT',
-        coinbasePair: 'BTC-USD' | 'ETH-USD'
+        coinbasePair: 'BTC-USD' | 'ETH-USD',
+        krakenPair: 'XBTUSD' | 'ETHUSD'
       ): Promise<{ price: number | null; change: number | null; source: string }> => {
         try {
           const data = await fetchJsonWithTimeout(
-            `https://api.binance.com/api/v3/ticker/24hr?symbol=${binanceSym}`
+            `https://api.exchange.coinbase.com/products/${coinbasePair}/ticker`
           );
-          const p = parseFloat(String(data?.lastPrice));
-          const c = parseFloat(String(data?.priceChangePercent));
-          if (Number.isFinite(p) && p > 0) {
-            return {
-              price: Number(p.toFixed(2)),
-              change: Number.isFinite(c) ? Number(c.toFixed(2)) : null,
-              source: 'Binance',
-            };
-          }
-          throw new Error(`Invalid Binance payload for ${binanceSym}`);
-        } catch (err: any) {
-          errors.push(`${binanceSym} Binance: ${err?.message || err}`);
-        }
-
-        try {
-          const data = await fetchJsonWithTimeout(`https://api.coinbase.com/v2/prices/${coinbasePair}/spot`);
-          const p = parseFloat(String(data?.data?.amount));
+          const p = parseFloat(String(data?.price));
           if (Number.isFinite(p) && p > 0) {
             return {
               price: Number(p.toFixed(2)),
@@ -1131,20 +1073,40 @@ Return ONLY raw valid JSON (no markdown, no extra text):
               source: 'Coinbase',
             };
           }
+          throw new Error(`Invalid Coinbase payload for ${coinbasePair}`);
         } catch (err: any) {
           errors.push(`${coinbasePair} Coinbase: ${err?.message || err}`);
+        }
+
+        try {
+          const data = await fetchJsonWithTimeout(
+            `https://api.kraken.com/0/public/Ticker?pair=${krakenPair}`
+          );
+          const resultObj = data?.result;
+          const firstKey =
+            resultObj && typeof resultObj === 'object' ? Object.keys(resultObj)[0] : undefined;
+          const p = firstKey ? parseFloat(String(resultObj[firstKey]?.c?.[0])) : NaN;
+          if (Number.isFinite(p) && p > 0) {
+            return {
+              price: Number(p.toFixed(2)),
+              change: null,
+              source: 'Kraken',
+            };
+          }
+        } catch (err: any) {
+          errors.push(`${krakenPair} Kraken: ${err?.message || err}`);
         }
 
         return { price: null, change: null, source: '---' };
       };
 
-      const btcTask = fetchCrypto('BTCUSDT', 'BTC-USD').then((r) => {
+      const btcTask = fetchCrypto('BTC-USD', 'XBTUSD').then((r) => {
         btcPrice = r.price;
         btcChange = r.change;
         btcSource = r.source;
       });
 
-      const ethTask = fetchCrypto('ETHUSDT', 'ETH-USD').then((r) => {
+      const ethTask = fetchCrypto('ETH-USD', 'ETHUSD').then((r) => {
         ethPrice = r.price;
         ethChange = r.change;
         ethSource = r.source;

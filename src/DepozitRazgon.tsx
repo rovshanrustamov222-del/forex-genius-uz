@@ -307,7 +307,7 @@ export default function DepozitRazgon({
 
     setIsFindingSignal(true);
     try {
-      // 1. Fetch real candles (Binance klines for BTC/ETH, backend or localStorage ticks for XAU/FX)
+      // 1. Fetch real candles (Coinbase for BTC/ETH, backend or localStorage ticks for XAU/FX)
       let candles: any[] = [];
       let candleSource = 'Jonli tiklar';
       try {

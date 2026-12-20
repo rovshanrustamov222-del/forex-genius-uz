@@ -140,34 +140,54 @@ export async function fetchPublicLivePrices(prevTickers: TickerItem[]): Promise<
   const updates = new Map<string, Partial<TickerItem>>();
   const activeSources: string[] = [];
 
+  const fetchCryptoPair = async (
+    cbProduct: 'BTC-USD' | 'ETH-USD',
+    krakenPair: 'XBTUSD' | 'ETHUSD'
+  ): Promise<{ price: number; source: string }> => {
+    try {
+      const data = await fetchJsonTimed(
+        `https://api.exchange.coinbase.com/products/${cbProduct}/ticker`
+      );
+      const p = parseFloat(String(data?.price));
+      if (Number.isFinite(p) && p > 0) {
+        return { price: Number(p.toFixed(2)), source: 'Coinbase' };
+      }
+      throw new Error(`Invalid Coinbase payload for ${cbProduct}`);
+    } catch {
+      const data = await fetchJsonTimed(
+        `https://api.kraken.com/0/public/Ticker?pair=${krakenPair}`
+      );
+      const resultObj = data?.result;
+      const firstKey =
+        resultObj && typeof resultObj === 'object' ? Object.keys(resultObj)[0] : undefined;
+      const p = firstKey ? parseFloat(String(resultObj[firstKey]?.c?.[0])) : NaN;
+      if (Number.isFinite(p) && p > 0) {
+        return { price: Number(p.toFixed(2)), source: 'Kraken' };
+      }
+      throw new Error(`Invalid Kraken payload for ${krakenPair}`);
+    }
+  };
+
   const btcTask = (async () => {
-    const data = await fetchJsonTimed('https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT');
-    const p = parseFloat(String(data?.lastPrice));
-    const c = parseFloat(String(data?.priceChangePercent));
-    if (!Number.isFinite(p) || p <= 0) throw new Error('Invalid BTC payload');
-    const change = Number.isFinite(c) ? Number(c.toFixed(2)) : null;
+    const res = await fetchCryptoPair('BTC-USD', 'XBTUSD');
     updates.set('BTCUSD', {
-      price: Number(p.toFixed(2)),
-      change,
-      isUp: change !== null ? change >= 0 : null,
-      source: 'Binance',
+      price: res.price,
+      change: null,
+      isUp: null,
+      source: res.source,
     });
-    if (!activeSources.includes('Binance')) activeSources.push('Binance');
+    if (!activeSources.includes(res.source)) activeSources.push(res.source);
   })();
 
   const ethTask = (async () => {
-    const data = await fetchJsonTimed('https://api.binance.com/api/v3/ticker/24hr?symbol=ETHUSDT');
-    const p = parseFloat(String(data?.lastPrice));
-    const c = parseFloat(String(data?.priceChangePercent));
-    if (!Number.isFinite(p) || p <= 0) throw new Error('Invalid ETH payload');
-    const change = Number.isFinite(c) ? Number(c.toFixed(2)) : null;
+    const res = await fetchCryptoPair('ETH-USD', 'ETHUSD');
     updates.set('ETHUSD', {
-      price: Number(p.toFixed(2)),
-      change,
-      isUp: change !== null ? change >= 0 : null,
-      source: 'Binance',
+      price: res.price,
+      change: null,
+      isUp: null,
+      source: res.source,
     });
-    if (!activeSources.includes('Binance')) activeSources.push('Binance');
+    if (!activeSources.includes(res.source)) activeSources.push(res.source);
   })();
 
   const xauTask = (async () => {
@@ -281,12 +301,12 @@ function formatUnixTime(unixSeconds: number): string {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-const BINANCE_INTERVAL_MAP: Record<string, string> = {
-  M1: '1m',
-  M5: '5m',
-  M15: '15m',
-  M30: '30m',
-  H1: '1h',
+const COINBASE_GRANULARITY_MAP: Record<string, number> = {
+  M1: 60,
+  M5: 300,
+  M15: 900,
+  M30: 900,
+  H1: 3600,
 };
 
 export function buildCandlesFromTicks(pair: string, ticks: PriceTick[]): CandleItem[] {
@@ -325,34 +345,40 @@ export async function fetchPublicCandles(
   const timeframe = String(rawTimeframe || 'M15').toUpperCase();
   const decimals = getDecimals(pair);
 
-  // 1. BTC / ETH directly from Binance Klines API
+  // 1. BTC / ETH directly from Coinbase Exchange Candles API
   if (pair === 'BTCUSD' || pair === 'ETHUSD') {
-    const binanceSymbol = pair === 'BTCUSD' ? 'BTCUSDT' : 'ETHUSDT';
-    const interval = BINANCE_INTERVAL_MAP[timeframe] || '15m';
+    const cbProduct = pair === 'BTCUSD' ? 'BTC-USD' : 'ETH-USD';
+    const granularity = COINBASE_GRANULARITY_MAP[timeframe] || 900;
     try {
       const data = await fetchJsonTimed(
-        `https://api.binance.com/api/v3/klines?symbol=${binanceSymbol}&interval=${interval}&limit=100`,
+        `https://api.exchange.coinbase.com/products/${cbProduct}/candles?granularity=${granularity}`,
         7000
       );
       if (Array.isArray(data) && data.length > 0) {
-        const candles: CandleItem[] = data
+        const parsed = data
           .filter((row: any) => Array.isArray(row) && row.length >= 5)
-          .map((row: any) => ({
-            time: formatUnixTime(Number(row[0]) / 1000),
-            open: Number(parseFloat(String(row[1])).toFixed(decimals)),
-            high: Number(parseFloat(String(row[2])).toFixed(decimals)),
-            low: Number(parseFloat(String(row[3])).toFixed(decimals)),
-            close: Number(parseFloat(String(row[4])).toFixed(decimals)),
-          }))
+          .map((row: any) => {
+            const ts = Number(row[0]);
+            const low = Number(Number(row[1]).toFixed(decimals));
+            const high = Number(Number(row[2]).toFixed(decimals));
+            const open = Number(Number(row[3]).toFixed(decimals));
+            const close = Number(Number(row[4]).toFixed(decimals));
+            return { ts, time: formatUnixTime(ts), open, high, low, close };
+          })
           .filter(
             (c) =>
+              Number.isFinite(c.ts) &&
               Number.isFinite(c.open) &&
               Number.isFinite(c.high) &&
               Number.isFinite(c.low) &&
               Number.isFinite(c.close)
-          );
-        if (candles.length > 0) {
-          return { candles, source: 'Binance Klines', buildingHistory: false };
+          )
+          .sort((a, b) => a.ts - b.ts)
+          .slice(-100)
+          .map(({ time, open, high, low, close }) => ({ time, open, high, low, close }));
+
+        if (parsed.length > 0) {
+          return { candles: parsed, source: 'Coinbase Candles', buildingHistory: false };
         }
       }
     } catch {
