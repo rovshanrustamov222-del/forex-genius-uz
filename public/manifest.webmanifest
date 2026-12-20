@@ -1,0 +1,15 @@
+{
+  "name": "FOREX GENIUS UZ",
+  "short_name": "FOREX GENIUS",
+  "description": "FOREX GENIUS UZ trading signals, XAUUSD analysis and razgon alerts",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b0620",
+  "theme_color": "#0b0620",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
