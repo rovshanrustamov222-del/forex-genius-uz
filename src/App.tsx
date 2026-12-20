@@ -3960,6 +3960,24 @@ export default function App() {
               </div>
             </div>
 
+            {/* Telegram ogohlantirish */}
+            <div className="bg-gradient-to-br from-zinc-900 via-purple-950/30 to-zinc-950 border border-amber-500/30 rounded-3xl p-5 space-y-3 shadow-xl">
+              <h3 className="text-sm font-extrabold text-amber-400 flex items-center gap-2">
+                <Send className="w-4 h-4" /> Telegram ogohlantirish
+              </h3>
+              <p className="text-xs text-zinc-300 leading-relaxed">
+                Razgon xabarini Telegramda olish uchun botga Start bosing, keyin admin VIP qiladi.
+              </p>
+              <a
+                href="https://t.me/forexgeniusuz_bot"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-3 bg-gradient-to-r from-amber-500 to-amber-300 text-black font-black text-xs rounded-xl shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2 hover:opacity-95 transition-opacity"
+              >
+                <Send className="w-4 h-4" /> BOTGA OTISH
+              </a>
+            </div>
+
             {/* VIP Plans */}
             {!userProfile.isVip && !isAdmin && (
               <div className="bg-zinc-900/70 border border-zinc-800 rounded-3xl p-6 space-y-4">

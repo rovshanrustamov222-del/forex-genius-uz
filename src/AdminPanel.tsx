@@ -30,6 +30,7 @@ import {
   StoredSignal,
   RazgonAlertRecord,
   BroadcastMessage,
+  TelegramSubscriber,
   fetchUsers,
   updateUserVip,
   toggleBlockUser,
@@ -40,6 +41,8 @@ import {
   fetchVipPayments,
   deleteForexAlert,
   updateAdminPassword,
+  fetchTelegramSubscribers,
+  updateTelegramSubscriberVip,
   isEffectiveVip,
   formatPhoneDisplay,
 } from './supabaseClient';
@@ -48,6 +51,7 @@ type AdminSection =
   | 'menu'
   | 'dashboard'
   | 'payments'
+  | 'telegram_vip'
   | 'users'
   | 'prices'
   | 'robot'
@@ -107,6 +111,9 @@ export default function AdminPanel({
   const [users, setUsers] = useState<AppUser[]>([]);
   const [signals, setSignals] = useState<StoredSignal[]>([]);
   const [payments, setPayments] = useState<RazgonAlertRecord[]>([]);
+  const [telegramSubscribers, setTelegramSubscribers] = useState<TelegramSubscriber[]>([]);
+  const [loadingTelegram, setLoadingTelegram] = useState(false);
+  const [togglingChatId, setTogglingChatId] = useState<string | number | null>(null);
   const [loadingData, setLoadingData] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -171,19 +178,41 @@ export default function AdminPanel({
     }, 3500);
   };
 
+  const loadTelegramSubscribers = async () => {
+    setLoadingTelegram(true);
+    try {
+      const res = await fetchTelegramSubscribers();
+      if (!res.error) {
+        setTelegramSubscribers(res.subscribers);
+        onServerStatusChange(res.serverConnected || serverConnected);
+      } else {
+        showToast('error', `Telegram obunachilarni yuklab bo'lmadi: ${res.error}`);
+      }
+    } finally {
+      setLoadingTelegram(false);
+    }
+  };
+
   const loadAllAdminData = async () => {
     setLoadingData(true);
     try {
-      const [usersRes, sigRes, payRes] = await Promise.all([
+      const [usersRes, sigRes, payRes, tgRes] = await Promise.all([
         fetchUsers(),
         fetchAllSignals(),
         fetchVipPayments(),
+        fetchTelegramSubscribers(),
       ]);
       setUsers(usersRes.users);
       setSignals(sigRes.signals);
       setPayments(payRes.payments);
+      if (!tgRes.error) {
+        setTelegramSubscribers(tgRes.subscribers);
+      }
       onServerStatusChange(
-        usersRes.serverConnected || sigRes.serverConnected || payRes.serverConnected
+        usersRes.serverConnected ||
+          sigRes.serverConnected ||
+          payRes.serverConnected ||
+          tgRes.serverConnected
       );
     } finally {
       setLoadingData(false);
@@ -473,9 +502,36 @@ export default function AdminPanel({
     }
   };
 
+  const handleToggleTelegramVip = async (sub: TelegramSubscriber) => {
+    const nextVip = !sub.is_vip;
+    setTogglingChatId(sub.chat_id);
+    try {
+      const res = await updateTelegramSubscriberVip(sub.chat_id, nextVip);
+      if (!res.ok) {
+        showToast('error', res.error || "Holatni yangilab bo'lmadi");
+        return;
+      }
+      await loadTelegramSubscribers();
+      showToast(
+        'success',
+        nextVip
+          ? `${sub.first_name || sub.chat_id} Telegram VIP qilindi`
+          : `${sub.first_name || sub.chat_id} Telegram VIP dan olindi`
+      );
+    } finally {
+      setTogglingChatId(null);
+    }
+  };
+
+  const telegramVipCount = useMemo(
+    () => telegramSubscribers.filter((s) => Boolean(s.is_vip)).length,
+    [telegramSubscribers]
+  );
+
   const navItems: Array<{ id: AdminSection; label: string; icon: React.ReactNode }> = [
     { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-3.5 h-3.5" /> },
     { id: 'payments', label: `💰 To'lovlar${payments.length ? ` (${payments.length})` : ''}`, icon: <CreditCard className="w-3.5 h-3.5" /> },
+    { id: 'telegram_vip', label: 'Telegram VIP', icon: <Send className="w-3.5 h-3.5" /> },
     { id: 'users', label: 'Foydalanuvchilar', icon: <Users className="w-3.5 h-3.5" /> },
     { id: 'prices', label: 'Narxlar', icon: <DollarSign className="w-3.5 h-3.5" /> },
     { id: 'robot', label: 'Robot', icon: <Bot className="w-3.5 h-3.5" /> },
@@ -750,6 +806,91 @@ export default function AdminPanel({
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* ================= 1.7. TELEGRAM VIP ================= */}
+      {section === 'telegram_vip' && (
+        <div className="space-y-4">
+          <div className="bg-gradient-to-br from-zinc-900 via-purple-950/25 to-zinc-950 border border-amber-500/30 rounded-3xl p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-extrabold text-amber-400 flex items-center gap-2">
+                <Send className="w-4 h-4" /> Telegram VIP
+              </h3>
+              <button
+                type="button"
+                onClick={loadTelegramSubscribers}
+                disabled={loadingTelegram}
+                className="px-3 py-1.5 rounded-xl bg-zinc-950 border border-amber-500/30 hover:border-amber-400 text-[11px] font-bold text-amber-300 flex items-center gap-1.5 transition-colors disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingTelegram ? 'animate-spin' : ''}`} />
+                <span>Yangilash</span>
+              </button>
+            </div>
+
+            <div className="bg-zinc-950/90 border border-zinc-800 rounded-2xl px-4 py-2.5 flex items-center justify-between text-xs font-bold">
+              <span className="text-zinc-200">
+                Jami: <strong className="text-white font-mono">{telegramSubscribers.length}</strong>, VIP:{' '}
+                <strong className="text-amber-400 font-mono">{telegramVipCount}</strong>
+              </span>
+              <span className="text-[10px] text-purple-300 font-semibold">telegram_subscribers</span>
+            </div>
+
+            {telegramSubscribers.length === 0 ? (
+              <div className="bg-zinc-950 border border-zinc-800 rounded-2xl p-6 text-center text-xs text-zinc-400">
+                {loadingTelegram ? 'Yuklanmoqda...' : "Hozircha Telegram obunachilar yo'q."}
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {telegramSubscribers.map((sub) => {
+                  const cleanUsername = sub.username ? String(sub.username).replace(/^@+/, '').trim() : '';
+                  const isBusy = togglingChatId === sub.chat_id;
+                  return (
+                    <div
+                      key={String(sub.chat_id)}
+                      className="bg-zinc-950 border border-zinc-800 hover:border-amber-500/30 rounded-2xl p-3.5 flex items-center justify-between gap-3 transition-colors"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-bold text-white truncate">
+                            {sub.first_name || 'Foydalanuvchi'}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-black border ${
+                              sub.is_vip
+                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                : 'bg-zinc-800 text-zinc-400 border-zinc-700'
+                            }`}
+                          >
+                            {sub.is_vip ? 'VIP' : 'ODDIY'}
+                          </span>
+                        </div>
+                        <div className="text-xs text-sky-400 font-semibold truncate">
+                          {cleanUsername ? `@${cleanUsername}` : "Username yo'q"}
+                        </div>
+                        <div className="text-[11px] font-mono text-zinc-400">
+                          chat_id: {String(sub.chat_id)}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={isBusy || loadingTelegram}
+                        onClick={() => handleToggleTelegramVip(sub)}
+                        className={`shrink-0 px-3.5 py-2 rounded-xl text-[11px] font-black transition-all disabled:opacity-50 ${
+                          sub.is_vip
+                            ? 'bg-red-600 hover:bg-red-500 text-white shadow-lg shadow-red-600/20'
+                            : 'bg-emerald-500 hover:bg-emerald-400 text-black shadow-lg shadow-emerald-500/20'
+                        }`}
+                      >
+                        {isBusy ? 'Kuting...' : sub.is_vip ? 'VIP DAN OLISH' : 'VIP QILISH'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

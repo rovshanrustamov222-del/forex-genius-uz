@@ -1526,3 +1526,74 @@ export async function registerGoogleUser(params: {
   saveLocalUsers([newLocalUser, ...localUsers.filter((u) => u.phone !== storedPhone && u.phone !== cleanEmail)]);
   return { ok: true, user: newLocalUser, serverConnected };
 }
+
+// 9. Telegram VIP subscribers management (table: telegram_subscribers)
+export interface TelegramSubscriber {
+  chat_id: string | number;
+  username?: string | null;
+  first_name?: string | null;
+  is_vip: boolean;
+  created_at?: string;
+}
+
+export async function fetchTelegramSubscribers(): Promise<{
+  subscribers: TelegramSubscriber[];
+  serverConnected: boolean;
+  error?: string;
+}> {
+  if (!supabase) {
+    return { subscribers: [], serverConnected: false, error: 'Supabase ulanmagan' };
+  }
+  try {
+    const { data, error } = await supabase
+      .from('telegram_subscribers')
+      .select('chat_id, username, first_name, is_vip, created_at')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      return { subscribers: [], serverConnected: false, error: error.message };
+    }
+
+    const mapped: TelegramSubscriber[] = (Array.isArray(data) ? data : []).map((row: any) => ({
+      chat_id: row.chat_id,
+      username: row.username ?? null,
+      first_name: row.first_name ?? null,
+      is_vip: Boolean(row.is_vip),
+      created_at: row.created_at || '',
+    }));
+    return { subscribers: mapped, serverConnected: true };
+  } catch (err: any) {
+    return {
+      subscribers: [],
+      serverConnected: false,
+      error: err?.message ? String(err.message) : 'Tarmoq xatosi',
+    };
+  }
+}
+
+export async function updateTelegramSubscriberVip(
+  chatId: string | number,
+  isVip: boolean
+): Promise<{ ok: boolean; serverConnected: boolean; error?: string }> {
+  if (!supabase) {
+    return { ok: false, serverConnected: false, error: 'Supabase ulanmagan' };
+  }
+  try {
+    const { error } = await supabase
+      .from('telegram_subscribers')
+      .update({ is_vip: Boolean(isVip) })
+      .eq('chat_id', chatId);
+
+    if (error) {
+      return { ok: false, serverConnected: false, error: error.message };
+    }
+    return { ok: true, serverConnected: true };
+  } catch (err: any) {
+    return {
+      ok: false,
+      serverConnected: false,
+      error: err?.message ? String(err.message) : 'Tarmoq xatosi',
+    };
+  }
+}
+
