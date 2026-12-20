@@ -1,0 +1,1405 @@
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
+
+const SUPABASE_URL = "https://ytnkqvbvcedmfoiqlchg.supabase.co";
+const SUPABASE_ANON_KEY = "sb_publishable_VESKAwPOKau9LKPmdR7vew_wF3w7dQ6";
+
+export const ADMIN_PHONE_DIGITS = '998941709193';
+export const ADMIN_PHONE_CANONICAL = '+998941709193';
+export const DEFAULT_SUPPORT_PHONE = '+998 94 170 91 93';
+const DEFAULT_ADMIN_PASSWORD = 'admin123';
+
+const LS_USERS_KEY = 'forex_local_users_v1';
+const LS_SETTINGS_KEY = 'forex_app_settings_v1';
+const LS_SIGNALS_KEY = 'forex_server_signals_v1';
+const LS_BROADCAST_KEY = 'forex_broadcast_v1';
+const LS_ADMIN_PASS_KEY = 'forex_admin_pass_v1';
+const LS_ALERT_SETTINGS_KEY = 'forex_razgon_alert_settings_v1';
+const LS_RAZGON_ALERTS_LOG_KEY = 'forex_razgon_alerts_log_v1';
+const LS_RAZGON_TRADES_KEY = 'forex_depozit_razgon_trades_v1';
+
+export const isSupabaseConfigured =
+  Boolean(SUPABASE_URL) &&
+  Boolean(SUPABASE_ANON_KEY) &&
+  /^https?:\/\//i.test(SUPABASE_URL);
+
+export const supabase: SupabaseClient | null = isSupabaseConfigured
+  ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+  : null;
+
+export interface AppUser {
+  id?: string | number;
+  phone: string;
+  password?: string;
+  name: string;
+  telegram?: string | null;
+  is_vip: boolean;
+  vip_until: string | null;
+  is_admin: boolean;
+  is_blocked: boolean;
+  analyses_today: number;
+  razgon_alert?: boolean;
+  created_at?: string;
+}
+
+export interface BroadcastMessage {
+  id: number;
+  title: string;
+  text: string;
+  audience: 'Hammaga' | 'VIP' | 'FREE';
+  createdAt: string;
+}
+
+export interface AppSettings {
+  id?: number;
+  vip_1oy: string;
+  vip_3oy: string;
+  vip_1yil: string;
+  free_limit: number;
+  robot_name: string;
+  maintenance: boolean;
+  support_phone: string;
+  robot_global_active: boolean;
+  robot_default_strategy: string;
+  robot_default_interval: string;
+  card_number: string;
+  card_owner: string;
+  payment_telegram: string;
+  telegram_verification: boolean;
+  broadcast: BroadcastMessage | null;
+}
+
+export interface StoredSignal {
+  id?: string | number;
+  phone: string;
+  pair: string;
+  signal: string;
+  entry: string;
+  stop_loss: string;
+  take_profit: string;
+  strategy: string;
+  reason: string;
+  confidence?: number | null;
+  source?: string;
+  created_at?: string;
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  id: 1,
+  vip_1oy: "99,000 so'm",
+  vip_3oy: "249,000 so'm",
+  vip_1yil: "799,000 so'm",
+  free_limit: 3,
+  robot_name: 'GENIUS ROBOT PRO',
+  maintenance: false,
+  support_phone: DEFAULT_SUPPORT_PHONE,
+  robot_global_active: true,
+  robot_default_strategy: 'SMC / ICT',
+  robot_default_interval: '15 daqiqa',
+  card_number: '',
+  card_owner: '',
+  payment_telegram: '@Misterio9193',
+  telegram_verification: true,
+  broadcast: null,
+};
+
+export function parseIntPrice(raw: string | number | null | undefined, fallback = 99000): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.round(raw);
+  const digits = String(raw || '').replace(/[^0-9]/g, '');
+  const n = parseInt(digits, 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+export function formatUzsPrice(raw: string | number | null | undefined, fallback = "99,000 so'm"): string {
+  if (raw === null || raw === undefined || raw === '') return fallback;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return `${raw.toLocaleString('en-US')} so'm`;
+  }
+  const s = String(raw).trim();
+  if (/^\d+$/.test(s)) {
+    return `${Number(s).toLocaleString('en-US')} so'm`;
+  }
+  return s;
+}
+
+export function normalizePhoneDigits(raw: string): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length === 9) {
+    return '998' + digits;
+  }
+  if (digits.startsWith('998') && digits.length >= 12) {
+    return digits.slice(0, 12);
+  }
+  return digits;
+}
+
+export function normalizePhone(raw: string): string {
+  const digits = normalizePhoneDigits(raw);
+  return digits ? `+${digits}` : '';
+}
+
+export function formatPhoneDisplay(raw: string): string {
+  const digits = normalizePhoneDigits(raw);
+  if (digits.length === 12 && digits.startsWith('998')) {
+    return `+998 ${digits.slice(3, 5)} ${digits.slice(5, 8)} ${digits.slice(8, 10)} ${digits.slice(10, 12)}`;
+  }
+  return raw;
+}
+
+export function isAdminPhone(raw: string): boolean {
+  return normalizePhoneDigits(raw) === ADMIN_PHONE_DIGITS;
+}
+
+export function isEffectiveVip(user: Partial<AppUser>): boolean {
+  if (user.is_admin) return true;
+  if (!user.is_vip) return false;
+  if (!user.vip_until) return true;
+  const ts = new Date(user.vip_until).getTime();
+  if (Number.isNaN(ts)) return true;
+  return ts > Date.now();
+}
+
+export function getAdminPassword(): string {
+  try {
+    return localStorage.getItem(LS_ADMIN_PASS_KEY) || DEFAULT_ADMIN_PASSWORD;
+  } catch {
+    return DEFAULT_ADMIN_PASSWORD;
+  }
+}
+
+export function setAdminPasswordLocal(newPass: string): void {
+  try {
+    localStorage.setItem(LS_ADMIN_PASS_KEY, newPass);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readLocalJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeLocalJson<T>(key: string, value: T): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function getLocalUsers(): AppUser[] {
+  const users = readLocalJson<AppUser[]>(LS_USERS_KEY, []);
+  return Array.isArray(users) ? users : [];
+}
+
+function saveLocalUsers(users: AppUser[]): void {
+  writeLocalJson(LS_USERS_KEY, users);
+}
+
+function getLocalSignals(): StoredSignal[] {
+  const signals = readLocalJson<StoredSignal[]>(LS_SIGNALS_KEY, []);
+  return Array.isArray(signals) ? signals : [];
+}
+
+function saveLocalSignals(signals: StoredSignal[]): void {
+  writeLocalJson(LS_SIGNALS_KEY, signals.slice(0, 300));
+}
+
+export async function checkServerConnection(): Promise<boolean> {
+  if (!supabase) return false;
+  try {
+    const { error } = await supabase.from('forex_settings').select('id').eq('id', 1).limit(1);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+// 1. Load forex_settings id=1 on app start
+export async function fetchSettings(): Promise<{ settings: AppSettings; serverConnected: boolean }> {
+  const localSettings = readLocalJson<Partial<AppSettings>>(LS_SETTINGS_KEY, {});
+  const localBroadcast = readLocalJson<BroadcastMessage | null>(LS_BROADCAST_KEY, null);
+  const mergedLocal: AppSettings = {
+    ...DEFAULT_SETTINGS,
+    ...localSettings,
+    broadcast: localSettings.broadcast !== undefined ? localSettings.broadcast : localBroadcast,
+  };
+
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('forex_settings')
+        .select('*')
+        .eq('id', 1)
+        .maybeSingle();
+
+      if (!error && data) {
+        const remote: AppSettings = {
+          ...mergedLocal,
+          id: Number(data.id ?? 1),
+          vip_1oy: formatUzsPrice(data.vip_1oy, mergedLocal.vip_1oy),
+          vip_3oy: formatUzsPrice(data.vip_3oy, mergedLocal.vip_3oy),
+          vip_1yil: formatUzsPrice(data.vip_1yil, mergedLocal.vip_1yil),
+          free_limit:
+            data.free_limit !== undefined && data.free_limit !== null
+              ? Number(data.free_limit)
+              : mergedLocal.free_limit,
+          robot_name: data.robot_name ?? mergedLocal.robot_name,
+          maintenance:
+            data.maintenance !== undefined && data.maintenance !== null
+              ? Boolean(data.maintenance)
+              : mergedLocal.maintenance,
+          card_number:
+            data.card_number !== undefined && data.card_number !== null
+              ? String(data.card_number)
+              : mergedLocal.card_number || '',
+          card_owner:
+            data.card_owner !== undefined && data.card_owner !== null
+              ? String(data.card_owner)
+              : mergedLocal.card_owner || '',
+          payment_telegram:
+            data.payment_telegram !== undefined && data.payment_telegram !== null && String(data.payment_telegram).trim()
+              ? String(data.payment_telegram).trim()
+              : mergedLocal.payment_telegram || '@Misterio9193',
+          telegram_verification:
+            data.telegram_verification !== undefined && data.telegram_verification !== null
+              ? Boolean(data.telegram_verification)
+              : mergedLocal.telegram_verification !== undefined
+              ? Boolean(mergedLocal.telegram_verification)
+              : true,
+        };
+        writeLocalJson(LS_SETTINGS_KEY, remote);
+        return { settings: remote, serverConnected: true };
+      }
+      if (!error) {
+        return { settings: mergedLocal, serverConnected: true };
+      }
+    } catch {
+      // fall through to local fallback
+    }
+  }
+  return { settings: mergedLocal, serverConnected: false };
+}
+
+// Update forex_settings id=1
+export async function saveSettings(partial: Partial<AppSettings>): Promise<{ settings: AppSettings; serverConnected: boolean }> {
+  const current = readLocalJson<Partial<AppSettings>>(LS_SETTINGS_KEY, {});
+  const next: AppSettings = {
+    ...DEFAULT_SETTINGS,
+    ...current,
+    ...partial,
+  };
+  writeLocalJson(LS_SETTINGS_KEY, next);
+  if (partial.broadcast !== undefined) {
+    writeLocalJson(LS_BROADCAST_KEY, partial.broadcast);
+  }
+
+  let serverConnected = false;
+  if (supabase) {
+    try {
+      const basePayload = {
+        vip_1oy: parseIntPrice(next.vip_1oy, 99000),
+        vip_3oy: parseIntPrice(next.vip_3oy, 249000),
+        vip_1yil: parseIntPrice(next.vip_1yil, 799000),
+        free_limit: Number(next.free_limit) || 3,
+        robot_name: next.robot_name,
+        maintenance: Boolean(next.maintenance),
+      };
+      const extendedPayload = {
+        ...basePayload,
+        card_number: next.card_number || '',
+        card_owner: next.card_owner || '',
+        payment_telegram: (next.payment_telegram || '@Misterio9193').trim(),
+        telegram_verification: Boolean(next.telegram_verification),
+      };
+
+      const { error } = await supabase
+        .from('forex_settings')
+        .update(extendedPayload)
+        .eq('id', 1);
+
+      if (!error) {
+        serverConnected = true;
+      } else {
+        // Fallback to base columns if card_number/card_owner/payment_telegram are not yet added in forex_settings
+        const { error: baseErr } = await supabase
+          .from('forex_settings')
+          .update(basePayload)
+          .eq('id', 1);
+
+        if (!baseErr) {
+          serverConnected = true;
+        } else {
+          // If row id=1 does not exist yet, insert it
+          const { error: insErr } = await supabase
+            .from('forex_settings')
+            .insert([{ id: 1, ...basePayload }]);
+          if (!insErr) serverConnected = true;
+        }
+      }
+    } catch {
+      serverConnected = false;
+    }
+  }
+
+  return { settings: next, serverConnected };
+}
+
+// 2. Register into forex_users {phone, password, name, telegram}
+export async function registerUser(params: {
+  name: string;
+  phone: string;
+  password: string;
+  telegram?: string;
+}): Promise<{ ok: boolean; user?: AppUser; error?: string; serverConnected: boolean }> {
+  const canonicalPhone = normalizePhone(params.phone);
+  const digits = normalizePhoneDigits(params.phone);
+  const cleanName = params.name.trim() || 'Trader';
+  const cleanPass = params.password;
+  const cleanTg = params.telegram ? params.telegram.trim() : '';
+
+  if (digits.length < 9) {
+    return { ok: false, error: "Telefon raqamni to'liq kiriting", serverConnected: false };
+  }
+  if (cleanPass.length < 4) {
+    return { ok: false, error: "Parol kamida 4 ta belgidan iborat bo'lsin", serverConnected: false };
+  }
+
+  let serverConnected = false;
+
+  if (supabase) {
+    try {
+      const variants = Array.from(new Set([canonicalPhone, digits, digits.slice(-9)]));
+      const { data: existing, error: checkErr } = await supabase
+        .from('forex_users')
+        .select('id,phone')
+        .in('phone', variants)
+        .limit(1);
+
+      if (!checkErr) {
+        serverConnected = true;
+        if (existing && existing.length > 0) {
+          return { ok: false, error: "Bu raqam allaqachon ro'yxatdan o'tgan", serverConnected: true };
+        }
+
+        const newRow = {
+          phone: canonicalPhone,
+          password: cleanPass,
+          name: cleanName,
+          telegram: cleanTg || null,
+          is_vip: false,
+          vip_until: null,
+          is_admin: false,
+          is_blocked: false,
+          analyses_today: 0,
+          razgon_alert: false,
+        };
+
+        const { data: inserted, error: insertErr } = await supabase
+          .from('forex_users')
+          .insert([newRow])
+          .select('*')
+          .limit(1);
+
+        if (insertErr) {
+          if (insertErr.code === '23505' || /duplicate|unique/i.test(insertErr.message)) {
+            return { ok: false, error: "Bu raqam allaqachon ro'yxatdan o'tgan", serverConnected: true };
+          }
+          serverConnected = false;
+        } else {
+          const created: AppUser = (inserted && inserted[0]) || {
+            ...newRow,
+            created_at: new Date().toISOString(),
+          };
+          const local = getLocalUsers().filter((u) => normalizePhoneDigits(u.phone) !== digits);
+          saveLocalUsers([created, ...local]);
+          return { ok: true, user: created, serverConnected: true };
+        }
+      }
+    } catch {
+      serverConnected = false;
+    }
+  }
+
+  // Fallback to localStorage only if server unreachable
+  const localUsers = getLocalUsers();
+  if (localUsers.some((u) => normalizePhoneDigits(u.phone) === digits)) {
+    return { ok: false, error: "Bu raqam allaqachon ro'yxatdan o'tgan", serverConnected };
+  }
+
+  const newLocalUser: AppUser = {
+    id: Date.now(),
+    phone: canonicalPhone,
+    password: cleanPass,
+    name: cleanName,
+    telegram: cleanTg || null,
+    is_vip: false,
+    vip_until: null,
+    is_admin: false,
+    is_blocked: false,
+    analyses_today: 0,
+    razgon_alert: false,
+    created_at: new Date().toISOString(),
+  };
+  saveLocalUsers([newLocalUser, ...localUsers]);
+  return { ok: true, user: newLocalUser, serverConnected };
+}
+
+// 3. Login from forex_users (normalizes +998941709193 / 998941709193 / 941709193 -> +998...)
+export async function loginUser(params: {
+  phone: string;
+  password: string;
+}): Promise<{ ok: boolean; user?: AppUser; error?: string; serverConnected: boolean }> {
+  const canonicalPhone = normalizePhone(params.phone);
+  const digits = normalizePhoneDigits(params.phone);
+  const cleanPass = params.password;
+
+  if (digits.length < 9) {
+    return { ok: false, error: "Telefon raqamni to'liq kiriting", serverConnected: false };
+  }
+
+  const adminLogin = isAdminPhone(canonicalPhone);
+  let serverConnected = false;
+
+  if (supabase) {
+    try {
+      const variants = Array.from(new Set([canonicalPhone, digits, digits.slice(-9)]));
+      const { data: rows, error } = await supabase
+        .from('forex_users')
+        .select('*')
+        .in('phone', variants)
+        .limit(1);
+
+      if (!error) {
+        serverConnected = true;
+        if (rows && rows.length > 0) {
+          const found = rows[0] as AppUser;
+          const passMatches = found.password === cleanPass;
+
+          if (!passMatches) {
+            return { ok: false, error: "Telefon raqam yoki parol noto'g'ri", serverConnected: true };
+          }
+          if (found.is_blocked && !found.is_admin && !adminLogin) {
+            return { ok: false, error: 'Akkauntingiz bloklangan', serverConnected: true };
+          }
+
+          const effectiveIsAdmin = Boolean(found.is_admin);
+          const effectiveVip = effectiveIsAdmin || isEffectiveVip(found);
+          const normalizedUser: AppUser = {
+            ...found,
+            phone: normalizePhone(found.phone),
+            name: found.name || (effectiveIsAdmin ? 'Admin' : 'Trader'),
+            telegram: found.telegram || '',
+            is_admin: effectiveIsAdmin,
+            is_vip: effectiveVip,
+            razgon_alert: Boolean(found.razgon_alert),
+          };
+          return { ok: true, user: normalizedUser, serverConnected: true };
+        }
+        // Connected and phone not found
+        return { ok: false, error: "Telefon raqam yoki parol noto'g'ri", serverConnected: true };
+      }
+    } catch {
+      serverConnected = false;
+    }
+  }
+
+  // Offline/local fallback when Supabase is unreachable
+  if (adminLogin && cleanPass === getAdminPassword()) {
+    return {
+      ok: true,
+      user: {
+        phone: ADMIN_PHONE_CANONICAL,
+        name: 'Admin',
+        telegram: '@Misterio9193',
+        is_vip: true,
+        vip_until: null,
+        is_admin: true,
+        is_blocked: false,
+        analyses_today: 0,
+        razgon_alert: false,
+        created_at: new Date().toISOString(),
+      },
+      serverConnected: false,
+    };
+  }
+
+  const localUsers = getLocalUsers();
+  const localFound = localUsers.find((u) => normalizePhoneDigits(u.phone) === digits);
+  if (localFound) {
+    if (localFound.password !== cleanPass) {
+      return { ok: false, error: "Telefon raqam yoki parol noto'g'ri", serverConnected: false };
+    }
+    if (localFound.is_blocked) {
+      return { ok: false, error: 'Akkauntingiz bloklangan', serverConnected: false };
+    }
+    return {
+      ok: true,
+      user: { ...localFound, is_vip: isEffectiveVip(localFound) },
+      serverConnected: false,
+    };
+  }
+
+  return { ok: false, error: "Telefon raqam yoki parol noto'g'ri", serverConnected: false };
+}
+
+// 4. Admin panel users CRUD on forex_users
+export async function fetchUsers(): Promise<{ users: AppUser[]; serverConnected: boolean }> {
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('forex_users')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (!error && Array.isArray(data)) {
+        const mapped: AppUser[] = data.map((row: any) => ({
+          id: row.id,
+          phone: normalizePhone(row.phone || ''),
+          name: row.name || 'Trader',
+          telegram: row.telegram || '',
+          is_vip: Boolean(row.is_vip),
+          vip_until: row.vip_until || null,
+          is_admin: Boolean(row.is_admin),
+          is_blocked: Boolean(row.is_blocked),
+          analyses_today: Number(row.analyses_today || 0),
+          razgon_alert: Boolean(row.razgon_alert),
+          created_at: row.created_at || '',
+        }));
+        saveLocalUsers(mapped);
+        return { users: mapped, serverConnected: true };
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return { users: getLocalUsers(), serverConnected: false };
+}
+
+export async function updateUserVip(phone: string, days: number | null): Promise<{ ok: boolean; serverConnected: boolean }> {
+  const canonicalPhone = normalizePhone(phone);
+  const digits = normalizePhoneDigits(phone);
+  const isVip = days !== null && days > 0;
+  const vipUntil = isVip ? new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString() : null;
+
+  let serverConnected = false;
+  if (supabase) {
+    try {
+      const { error } = await supabase
+        .from('forex_users')
+        .update({ is_vip: isVip, vip_until: vipUntil })
+        .eq('phone', canonicalPhone);
+      if (!error) serverConnected = true;
+    } catch {
+      serverConnected = false;
+    }
+  }
+
+  const localUsers = getLocalUsers();
+  const updated = localUsers.map((u) =>
+    normalizePhoneDigits(u.phone) === digits ? { ...u, is_vip: isVip, vip_until: vipUntil } : u
+  );
+  saveLocalUsers(updated);
+  return { ok: true, serverConnected };
+}
+
+export async function toggleBlockUser(phone: string, blocked: boolean): Promise<{ ok: boolean; serverConnected: boolean }> {
+  const canonicalPhone = normalizePhone(phone);
+  const digits = normalizePhoneDigits(phone);
+
+  let serverConnected = false;
+  if (supabase) {
+    try {
+      const { error } = await supabase
+        .from('forex_users')
+        .update({ is_blocked: blocked })
+        .eq('phone', canonicalPhone);
+      if (!error) serverConnected = true;
+    } catch {
+      serverConnected = false;
+    }
+  }
+
+  const localUsers = getLocalUsers();
+  const updated = localUsers.map((u) =>
+    normalizePhoneDigits(u.phone) === digits ? { ...u, is_blocked: blocked } : u
+  );
+  saveLocalUsers(updated);
+  return { ok: true, serverConnected };
+}
+
+export async function deleteUser(phone: string): Promise<{ ok: boolean; serverConnected: boolean }> {
+  const canonicalPhone = normalizePhone(phone);
+  const digits = normalizePhoneDigits(phone);
+
+  let serverConnected = false;
+  if (supabase) {
+    try {
+      const { error } = await supabase
+        .from('forex_users')
+        .delete()
+        .eq('phone', canonicalPhone);
+      if (!error) serverConnected = true;
+    } catch {
+      serverConnected = false;
+    }
+  }
+
+  const localUsers = getLocalUsers().filter((u) => normalizePhoneDigits(u.phone) !== digits);
+  saveLocalUsers(localUsers);
+  return { ok: true, serverConnected };
+}
+
+export async function updateAdminPassword(newPassword: string): Promise<{ ok: boolean; serverConnected: boolean }> {
+  setAdminPasswordLocal(newPassword);
+  let serverConnected = false;
+  if (supabase) {
+    try {
+      const { error } = await supabase
+        .from('forex_users')
+        .update({ password: newPassword })
+        .eq('phone', ADMIN_PHONE_CANONICAL);
+      if (!error) serverConnected = true;
+    } catch {
+      serverConnected = false;
+    }
+  }
+  return { ok: true, serverConnected };
+}
+
+export async function incrementUserAnalysesToday(phone: string, newCount: number): Promise<void> {
+  const canonicalPhone = normalizePhone(phone);
+  const digits = normalizePhoneDigits(phone);
+
+  if (supabase && canonicalPhone) {
+    try {
+      await supabase
+        .from('forex_users')
+        .update({ analyses_today: newCount })
+        .eq('phone', canonicalPhone);
+    } catch {
+      // ignore
+    }
+  }
+
+  const localUsers = getLocalUsers();
+  const updated = localUsers.map((u) =>
+    normalizePhoneDigits(u.phone) === digits ? { ...u, analyses_today: newCount } : u
+  );
+  saveLocalUsers(updated);
+}
+
+// 6. Save every chart analysis and robot signal into forex_signals
+export async function saveSignal(sig: StoredSignal): Promise<{ ok: boolean; serverConnected: boolean }> {
+  const record: StoredSignal = {
+    ...sig,
+    phone: normalizePhone(sig.phone || ''),
+    created_at: sig.created_at || new Date().toISOString(),
+  };
+
+  let serverConnected = false;
+  if (supabase) {
+    try {
+      const parsedConf =
+        record.confidence !== undefined && record.confidence !== null
+          ? parseFloat(String(record.confidence).replace(/[^0-9.]/g, ''))
+          : NaN;
+      const dbPayload: Record<string, any> = {
+        phone: record.phone,
+        pair: record.pair,
+        signal: record.signal,
+        entry: record.entry,
+        stop_loss: record.stop_loss,
+        take_profit: record.take_profit,
+        strategy: record.strategy,
+        reason: record.reason,
+        confidence: Number.isFinite(parsedConf) ? Math.round(parsedConf) : null,
+      };
+      const { data, error } = await supabase.from('forex_signals').insert([dbPayload]).select('*').limit(1);
+      if (!error) {
+        serverConnected = true;
+        if (data && data[0]?.id !== undefined) {
+          record.id = data[0].id;
+        }
+      }
+    } catch {
+      serverConnected = false;
+    }
+  }
+
+  if (record.id === undefined) {
+    record.id = Date.now();
+  }
+  const existingLocal = getLocalSignals();
+  saveLocalSignals([record, ...existingLocal]);
+  return { ok: true, serverConnected };
+}
+
+export async function fetchAllSignals(): Promise<{ signals: StoredSignal[]; serverConnected: boolean }> {
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('forex_signals')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (!error && Array.isArray(data)) {
+        return { signals: data as StoredSignal[], serverConnected: true };
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return { signals: getLocalSignals(), serverConnected: false };
+}
+
+export async function deleteSignal(id: string | number): Promise<{ ok: boolean; serverConnected: boolean }> {
+  let serverConnected = false;
+  if (supabase) {
+    try {
+      const { error } = await supabase.from('forex_signals').delete().eq('id', id);
+      if (!error) serverConnected = true;
+    } catch {
+      serverConnected = false;
+    }
+  }
+  const localSignals = getLocalSignals().filter((s) => String(s.id) !== String(id));
+  saveLocalSignals(localSignals);
+  return { ok: true, serverConnected };
+}
+
+// Depozit Razgon trades (localStorage + forex_signals)
+export interface RazgonTradeRecord {
+  id: number;
+  date: string;
+  pair: string;
+  type: 'win' | 'loss';
+  amount: number;
+  prevBalance: number;
+  newBalance: number;
+  note?: string;
+}
+
+export function getLocalRazgonTrades(): RazgonTradeRecord[] {
+  const rows = readLocalJson<RazgonTradeRecord[]>(LS_RAZGON_TRADES_KEY, []);
+  return Array.isArray(rows) ? rows : [];
+}
+
+export function saveLocalRazgonTrades(trades: RazgonTradeRecord[]): void {
+  writeLocalJson(LS_RAZGON_TRADES_KEY, trades.slice(0, 200));
+}
+
+export async function saveRazgonTrade(
+  phone: string,
+  trade: RazgonTradeRecord
+): Promise<{ ok: boolean; serverConnected: boolean }> {
+  const existing = getLocalRazgonTrades();
+  saveLocalRazgonTrades([trade, ...existing]);
+
+  let serverConnected = false;
+  if (supabase) {
+    try {
+      const dbPayload = {
+        phone: normalizePhone(phone || ''),
+        pair: `RAZGON-${trade.pair}`,
+        signal: trade.type === 'win' ? 'YUTUQ' : 'ZARAR',
+        entry: trade.prevBalance.toFixed(2),
+        stop_loss: trade.type === 'loss' ? trade.amount.toFixed(2) : '0.00',
+        take_profit: trade.newBalance.toFixed(2),
+        strategy: 'Depozit Razgon',
+        reason: `${trade.type === 'win' ? '+' : '-'}$${trade.amount.toFixed(2)} | Balans: $${trade.prevBalance.toFixed(2)} -> $${trade.newBalance.toFixed(2)}${trade.note ? ` (${trade.note})` : ''}`,
+        confidence: null,
+      };
+      const { error } = await supabase.from('forex_signals').insert([dbPayload]);
+      if (!error) serverConnected = true;
+    } catch {
+      serverConnected = false;
+    }
+  }
+  return { ok: true, serverConnected };
+}
+
+// 7. Razgon Ogohlantirish settings (update forex_users.razgon_alert & forex_users.telegram)
+export interface RazgonAlertSettings {
+  enabled: boolean;
+  pairs: string[];
+  warningMinutes: 1 | 3 | 5;
+  minConfidence: 70 | 75 | 80 | 85;
+  inAppBanner: boolean;
+  sound: boolean;
+  telegram: boolean;
+  telegramUsername: string;
+}
+
+export const DEFAULT_RAZGON_ALERT_SETTINGS: RazgonAlertSettings = {
+  enabled: false,
+  pairs: ['XAUUSD', 'BTCUSD'],
+  warningMinutes: 3,
+  minConfidence: 75,
+  inAppBanner: true,
+  sound: true,
+  telegram: false,
+  telegramUsername: '',
+};
+
+export function getLocalRazgonAlertSettings(): RazgonAlertSettings {
+  const saved = readLocalJson<Partial<RazgonAlertSettings>>(LS_ALERT_SETTINGS_KEY, {});
+  return {
+    ...DEFAULT_RAZGON_ALERT_SETTINGS,
+    ...saved,
+    pairs: Array.isArray(saved.pairs) && saved.pairs.length > 0 ? saved.pairs : DEFAULT_RAZGON_ALERT_SETTINGS.pairs,
+  };
+}
+
+export async function saveRazgonAlertSettings(
+  phone: string,
+  settings: RazgonAlertSettings
+): Promise<{ ok: boolean; serverConnected: boolean }> {
+  writeLocalJson(LS_ALERT_SETTINGS_KEY, settings);
+
+  let serverConnected = false;
+  if (supabase && phone) {
+    try {
+      const canonicalPhone = normalizePhone(phone);
+      const { error } = await supabase
+        .from('forex_users')
+        .update({
+          razgon_alert: Boolean(settings.enabled),
+          telegram: settings.telegramUsername.trim() || null,
+        })
+        .eq('phone', canonicalPhone);
+      if (!error) {
+        serverConnected = true;
+      }
+    } catch {
+      serverConnected = false;
+    }
+  }
+  return { ok: true, serverConnected };
+}
+
+// 7. Save every razgon alert into forex_alerts {phone, telegram, pair, direction, trigger_price, confidence}
+export interface RazgonAlertRecord {
+  id?: string | number;
+  phone: string;
+  telegram?: string;
+  pair: string;
+  direction: string;
+  trigger_price: string;
+  confidence: number;
+  status?: string;
+  created_at?: string;
+}
+
+export function getLocalRazgonAlerts(): RazgonAlertRecord[] {
+  const rows = readLocalJson<RazgonAlertRecord[]>(LS_RAZGON_ALERTS_LOG_KEY, []);
+  return Array.isArray(rows) ? rows : [];
+}
+
+export async function saveRazgonAlert(
+  alert: RazgonAlertRecord
+): Promise<{ ok: boolean; serverConnected: boolean }> {
+  const record: RazgonAlertRecord = {
+    ...alert,
+    id: alert.id ?? Date.now(),
+    phone: normalizePhone(alert.phone || ''),
+    telegram: alert.telegram ? alert.telegram.trim() : '',
+    created_at: alert.created_at || new Date().toISOString(),
+  };
+
+  const local = getLocalRazgonAlerts();
+  writeLocalJson(LS_RAZGON_ALERTS_LOG_KEY, [record, ...local].slice(0, 150));
+
+  let serverConnected = false;
+  if (supabase) {
+    try {
+      const dbPayload = {
+        phone: record.phone,
+        telegram: record.telegram || null,
+        pair: record.pair,
+        direction: record.direction,
+        trigger_price: record.trigger_price,
+        confidence: Number(record.confidence) || 0,
+      };
+      const { error } = await supabase.from('forex_alerts').insert([dbPayload]);
+      if (!error) serverConnected = true;
+    } catch {
+      serverConnected = false;
+    }
+  }
+  return { ok: true, serverConnected };
+}
+
+export async function fetchAllAlerts(): Promise<{ alerts: RazgonAlertRecord[]; serverConnected: boolean }> {
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('forex_alerts')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (!error && Array.isArray(data)) {
+        return { alerts: data as RazgonAlertRecord[], serverConnected: true };
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return { alerts: getLocalRazgonAlerts(), serverConnected: false };
+}
+
+export async function createVipPaymentRequest(params: {
+  phone: string;
+  telegram?: string;
+  tarif: string;
+  amount: number;
+}): Promise<{ ok: boolean; serverConnected: boolean; alert: RazgonAlertRecord }> {
+  const normalizedPhone = normalizePhone(params.phone || '');
+  const cleanTg = params.telegram ? params.telegram.trim() : '';
+  const alert: RazgonAlertRecord = {
+    id: Date.now(),
+    phone: normalizedPhone,
+    telegram: cleanTg,
+    pair: params.tarif,
+    direction: 'VIP_TOLOV',
+    trigger_price: String(params.amount),
+    confidence: 100,
+    status: 'KUTILMOQDA',
+    created_at: new Date().toISOString(),
+  };
+
+  let serverConnected = false;
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('forex_alerts')
+        .insert([
+          {
+            phone: normalizedPhone,
+            telegram: cleanTg || null,
+            pair: params.tarif,
+            direction: 'VIP_TOLOV',
+            trigger_price: String(params.amount),
+            confidence: 100,
+          },
+        ])
+        .select('*')
+        .limit(1);
+      if (!error) {
+        serverConnected = true;
+        if (data && data[0]?.id !== undefined) {
+          alert.id = data[0].id;
+        }
+      }
+    } catch {
+      serverConnected = false;
+    }
+  }
+
+  const local = getLocalRazgonAlerts();
+  writeLocalJson(LS_RAZGON_ALERTS_LOG_KEY, [alert, ...local].slice(0, 200));
+  return { ok: true, serverConnected, alert };
+}
+
+export async function fetchVipPayments(): Promise<{ payments: RazgonAlertRecord[]; serverConnected: boolean }> {
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('forex_alerts')
+        .select('*')
+        .eq('direction', 'VIP_TOLOV')
+        .order('created_at', { ascending: false });
+      if (!error && Array.isArray(data)) {
+        return { payments: data as RazgonAlertRecord[], serverConnected: true };
+      }
+    } catch {
+      // fall through
+    }
+  }
+  const local = getLocalRazgonAlerts().filter((a) => String(a.direction || '').toUpperCase() === 'VIP_TOLOV');
+  return { payments: local, serverConnected: false };
+}
+
+export async function deleteForexAlert(id: string | number): Promise<{ ok: boolean; serverConnected: boolean }> {
+  const local = getLocalRazgonAlerts().filter((a) => String(a.id) !== String(id));
+  writeLocalJson(LS_RAZGON_ALERTS_LOG_KEY, local);
+
+  let serverConnected = false;
+  if (supabase) {
+    try {
+      const { error } = await supabase.from('forex_alerts').delete().eq('id', id);
+      if (!error) serverConnected = true;
+    } catch {
+      serverConnected = false;
+    }
+  }
+  return { ok: true, serverConnected };
+}
+
+export async function checkPhoneExists(
+  phone: string
+): Promise<{ exists: boolean; serverConnected: boolean }> {
+  const canonicalPhone = normalizePhone(phone);
+  const digits = normalizePhoneDigits(phone);
+  const variants = Array.from(new Set([canonicalPhone, digits, digits.slice(-9)]));
+
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('forex_users')
+        .select('id,phone')
+        .in('phone', variants)
+        .limit(1);
+      if (!error) {
+        return { exists: Boolean(data && data.length > 0), serverConnected: true };
+      }
+    } catch {
+      // fall through to local check
+    }
+  }
+
+  const localUsers = getLocalUsers();
+  const existsLocally = localUsers.some((u) => {
+    const uDigits = normalizePhoneDigits(u.phone);
+    return uDigits === digits || uDigits.slice(-9) === digits.slice(-9);
+  });
+  return { exists: existsLocally, serverConnected: false };
+}
+
+export async function createTelegramVerification(params: {
+  phone: string;
+  telegram: string;
+  code: string;
+}): Promise<{ ok: boolean; id?: string | number; serverConnected: boolean }> {
+  const normalizedPhone = normalizePhone(params.phone);
+  const cleanTg = params.telegram.trim();
+  const tgWithAt = cleanTg ? (cleanTg.startsWith('@') ? cleanTg : `@${cleanTg}`) : '';
+
+  let serverConnected = false;
+  let insertedId: string | number | undefined;
+
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('forex_alerts')
+        .insert([
+          {
+            phone: normalizedPhone,
+            telegram: tgWithAt || null,
+            pair: 'TELEGRAM',
+            direction: 'TASDIQLASH',
+            trigger_price: params.code,
+            confidence: 0,
+          },
+        ])
+        .select('id')
+        .limit(1);
+
+      if (!error) {
+        serverConnected = true;
+        if (data && data[0]?.id !== undefined) {
+          insertedId = data[0].id;
+        }
+      }
+    } catch {
+      serverConnected = false;
+    }
+  }
+
+  return { ok: true, id: insertedId, serverConnected };
+}
+
+export async function checkTelegramVerificationStatus(params: {
+  id?: string | number;
+  phone: string;
+  code: string;
+}): Promise<{ verified: boolean; serverConnected: boolean }> {
+  if (!supabase) return { verified: false, serverConnected: false };
+
+  try {
+    let query = supabase
+      .from('forex_alerts')
+      .select('id,confidence,direction,trigger_price');
+
+    if (params.id !== undefined) {
+      query = query.eq('id', params.id);
+    } else {
+      query = query
+        .eq('direction', 'TASDIQLASH')
+        .eq('phone', normalizePhone(params.phone))
+        .eq('trigger_price', params.code)
+        .order('created_at', { ascending: false });
+    }
+
+    const { data, error } = await query.limit(1);
+    if (!error && Array.isArray(data) && data.length > 0) {
+      return { verified: Number(data[0].confidence) === 1, serverConnected: true };
+    }
+    return { verified: false, serverConnected: !error };
+  } catch {
+    return { verified: false, serverConnected: false };
+  }
+}
+
+// 8. Google OAuth helpers
+const LS_GOOGLE_PHONE_MAP_KEY = 'forex_google_phone_map_v1';
+export const GOOGLE_DISABLED_UZ_MSG =
+  "Google kirishda xato, qayta urinib ko'ring";
+export const GOOGLE_AUTH_ERROR_UZ_MSG =
+  "Google kirishda xato, qayta urinib ko'ring";
+const GOOGLE_OAUTH_REDIRECT_URL =
+  'https://ai.studio/apps/80c66a73-68ba-46eb-8a99-0242cbb5172f?fullscreenApplet=true';
+
+function getGooglePhoneMap(): Record<string, string> {
+  return readLocalJson<Record<string, string>>(LS_GOOGLE_PHONE_MAP_KEY, {});
+}
+
+function saveGooglePhoneMap(email: string, phone: string): void {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || !phone) return;
+  const map = getGooglePhoneMap();
+  map[cleanEmail] = phone;
+  writeLocalJson(LS_GOOGLE_PHONE_MAP_KEY, map);
+}
+
+export async function signInWithGoogle(): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) {
+    return { ok: false, error: GOOGLE_AUTH_ERROR_UZ_MSG };
+  }
+  try {
+    const { data, error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo: GOOGLE_OAUTH_REDIRECT_URL,
+        skipBrowserRedirect: true,
+      },
+    });
+
+    if (error || !data?.url) {
+      return { ok: false, error: GOOGLE_AUTH_ERROR_UZ_MSG };
+    }
+
+    if (window.top && window.top !== window.self) {
+      try {
+        window.top.location.href = data.url;
+      } catch {
+        window.location.href = data.url;
+      }
+    } else {
+      window.location.href = data.url;
+    }
+
+    return { ok: true };
+  } catch {
+    return { ok: false, error: GOOGLE_AUTH_ERROR_UZ_MSG };
+  }
+}
+
+export async function signOutSupabaseAuth(): Promise<void> {
+  if (!supabase) return;
+  try {
+    await supabase.auth.signOut();
+  } catch {
+    // ignore signOut errors
+  }
+}
+
+export async function findUserByGoogleEmail(
+  email: string
+): Promise<{ user: AppUser | null; blocked?: boolean; serverConnected: boolean }> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail) return { user: null, serverConnected: false };
+
+  let serverConnected = false;
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('forex_users')
+        .select('*')
+        .or(`phone.eq.${cleanEmail},telegram.ilike.%${cleanEmail}%`)
+        .limit(1);
+
+      if (!error) {
+        serverConnected = true;
+        if (data && data.length > 0) {
+          const found = data[0] as AppUser;
+          if (found.is_blocked && !found.is_admin) {
+            return { user: null, blocked: true, serverConnected: true };
+          }
+          return {
+            user: {
+              ...found,
+              is_admin: Boolean(found.is_admin),
+              is_vip: Boolean(found.is_admin) || isEffectiveVip(found),
+              razgon_alert: Boolean(found.razgon_alert),
+            },
+            serverConnected: true,
+          };
+        }
+
+        // Check mapped phone if user registered with phone + separate telegram handle
+        const mappedPhone = getGooglePhoneMap()[cleanEmail];
+        if (mappedPhone) {
+          const { data: phoneRows, error: phoneErr } = await supabase
+            .from('forex_users')
+            .select('*')
+            .eq('phone', mappedPhone)
+            .limit(1);
+          if (!phoneErr && phoneRows && phoneRows.length > 0) {
+            const found = phoneRows[0] as AppUser;
+            if (found.is_blocked && !found.is_admin) {
+              return { user: null, blocked: true, serverConnected: true };
+            }
+            return {
+              user: {
+                ...found,
+                is_admin: Boolean(found.is_admin),
+                is_vip: Boolean(found.is_admin) || isEffectiveVip(found),
+                razgon_alert: Boolean(found.razgon_alert),
+              },
+              serverConnected: true,
+            };
+          }
+        }
+
+        return { user: null, serverConnected: true };
+      }
+    } catch {
+      serverConnected = false;
+    }
+  }
+
+  const localUsers = getLocalUsers();
+  const mappedPhone = getGooglePhoneMap()[cleanEmail];
+  const localMatch = localUsers.find((u) => {
+    const p = String(u.phone || '').trim().toLowerCase();
+    const tg = String(u.telegram || '').trim().toLowerCase();
+    return p === cleanEmail || tg.includes(cleanEmail) || (mappedPhone && p === mappedPhone.toLowerCase());
+  });
+  if (localMatch) {
+    return {
+      user: {
+        ...localMatch,
+        is_vip: Boolean(localMatch.is_admin) || isEffectiveVip(localMatch),
+      },
+      serverConnected,
+    };
+  }
+  return { user: null, serverConnected };
+}
+
+export async function registerGoogleUser(params: {
+  name: string;
+  email: string;
+  phone: string;
+  telegram: string;
+}): Promise<{ ok: boolean; user?: AppUser; error?: string; serverConnected: boolean }> {
+  const cleanEmail = params.email.trim().toLowerCase();
+  const cleanName = params.name.trim() || cleanEmail.split('@')[0] || 'Trader';
+  const digits = normalizePhoneDigits(params.phone);
+  const storedPhone = digits.length >= 9 ? normalizePhone(params.phone) : cleanEmail;
+
+  const rawTg = params.telegram.trim();
+  const cleanTgHandle = rawTg ? (rawTg.startsWith('@') ? rawTg : `@${rawTg}`) : '';
+  const storedTelegram = cleanTgHandle ? `${cleanTgHandle} (${cleanEmail})` : cleanEmail;
+
+  let serverConnected = false;
+  if (supabase) {
+    try {
+      if (digits.length >= 9) {
+        const variants = Array.from(new Set([storedPhone, digits, digits.slice(-9)]));
+        const { data: existing, error: checkErr } = await supabase
+          .from('forex_users')
+          .select('*')
+          .in('phone', variants)
+          .limit(1);
+
+        if (!checkErr) {
+          serverConnected = true;
+          if (existing && existing.length > 0) {
+            const existingUser = existing[0] as AppUser;
+            if (existingUser.password === 'google') {
+              saveGooglePhoneMap(cleanEmail, existingUser.phone);
+              return {
+                ok: true,
+                user: {
+                  ...existingUser,
+                  is_vip: Boolean(existingUser.is_admin) || isEffectiveVip(existingUser),
+                },
+                serverConnected: true,
+              };
+            }
+            return {
+              ok: false,
+              error: "Bu raqam allaqachon ro'yxatdan o'tgan",
+              serverConnected: true,
+            };
+          }
+        }
+      }
+
+      const newRow = {
+        phone: storedPhone,
+        password: 'google',
+        name: cleanName,
+        telegram: storedTelegram,
+        is_vip: false,
+        vip_until: null,
+        is_admin: false,
+        is_blocked: false,
+        analyses_today: 0,
+        razgon_alert: false,
+      };
+
+      const { data: inserted, error: insertErr } = await supabase
+        .from('forex_users')
+        .insert([newRow])
+        .select('*')
+        .limit(1);
+
+      if (!insertErr) {
+        serverConnected = true;
+        const created: AppUser = (inserted && inserted[0]) || {
+          ...newRow,
+          created_at: new Date().toISOString(),
+        };
+        saveGooglePhoneMap(cleanEmail, created.phone);
+        const local = getLocalUsers().filter((u) => u.phone !== created.phone);
+        saveLocalUsers([created, ...local]);
+        return { ok: true, user: created, serverConnected: true };
+      } else if (insertErr.code === '23505' || /duplicate|unique/i.test(insertErr.message)) {
+        return {
+          ok: false,
+          error: "Bu raqam allaqachon ro'yxatdan o'tgan",
+          serverConnected: true,
+        };
+      }
+    } catch {
+      serverConnected = false;
+    }
+  }
+
+  // Fallback to localStorage if offline
+  const localUsers = getLocalUsers();
+  const newLocalUser: AppUser = {
+    id: Date.now(),
+    phone: storedPhone,
+    password: 'google',
+    name: cleanName,
+    telegram: storedTelegram,
+    is_vip: false,
+    vip_until: null,
+    is_admin: false,
+    is_blocked: false,
+    analyses_today: 0,
+    razgon_alert: false,
+    created_at: new Date().toISOString(),
+  };
+  saveGooglePhoneMap(cleanEmail, storedPhone);
+  saveLocalUsers([newLocalUser, ...localUsers.filter((u) => u.phone !== storedPhone)]);
+  return { ok: true, user: newLocalUser, serverConnected };
+}

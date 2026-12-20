@@ -1,0 +1,8 @@
+{
+  "name": "FOREX GENIUS UZ",
+  "description": "AI Forex Chart Analysis App with luxurious gold design and real-time signals",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
