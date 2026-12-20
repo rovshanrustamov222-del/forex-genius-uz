@@ -21,6 +21,7 @@ import {
   saveLocalRazgonTrades,
   saveRazgonTrade,
 } from './supabaseClient';
+import { fetchPublicCandles } from './marketData';
 
 export type RiskMode = 'Ehtiyotkor' | "O'rtacha" | 'Agressiv';
 
@@ -306,16 +307,13 @@ export default function DepozitRazgon({
 
     setIsFindingSignal(true);
     try {
-      // 1. Fetch real candles
+      // 1. Fetch real candles (Binance klines for BTC/ETH, backend or localStorage ticks for XAU/FX)
       let candles: any[] = [];
-      let candleSource = 'Yahoo Finance';
+      let candleSource = 'Jonli tiklar';
       try {
-        const cRes = await fetch(`/api/candles?pair=${encodeURIComponent(pair)}&timeframe=${encodeURIComponent(defaultTf || 'M15')}`);
-        const cData = await cRes.json();
-        if (cRes.ok && cData?.success && Array.isArray(cData.candles)) {
-          candles = cData.candles;
-          candleSource = cData.source || 'Real OHLC';
-        }
+        const cRes = await fetchPublicCandles(pair, defaultTf || 'M15');
+        candles = cRes.candles;
+        candleSource = cRes.source || 'Jonli tiklar';
       } catch {
         // continue gracefully
       }

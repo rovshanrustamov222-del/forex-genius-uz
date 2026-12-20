@@ -17,6 +17,15 @@ import RazgonEarlyWarning, {
   playRazgonAlertSound,
 } from './RazgonEarlyWarning';
 import {
+  getStoredTickers,
+  getStoredPriceHistory,
+  saveStoredPriceHistory,
+  fetchPublicLivePrices,
+  fetchPublicCandles,
+  TickerItem,
+  PriceTick,
+} from './marketData';
+import {
   supabase,
   DEFAULT_SETTINGS,
   AppSettings,
@@ -291,7 +300,7 @@ export default function App() {
   const [robotCandlesPair, setRobotCandlesPair] = useState<string>('XAUUSD');
   const [robotCandlesTf, setRobotCandlesTf] = useState<string>('M15');
   const [robotCandlesSource, setRobotCandlesSource] = useState<string>('');
-  const [robotCandlesStatus, setRobotCandlesStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
+  const [robotCandlesStatus, setRobotCandlesStatus] = useState<'idle' | 'loading' | 'success' | 'building' | 'error'>('idle');
   const [robotCandlesWarning, setRobotCandlesWarning] = useState<string>('');
   const [robotMode, setRobotMode] = useState<'normal' | 'razgon'>('normal');
   const [robotSubTab, setRobotSubTab] = useState<'signal' | 'depozit'>('signal');
@@ -340,23 +349,27 @@ export default function App() {
   });
   const [topBannerAlert, setTopBannerAlert] = useState<string | null>(null);
 
-  // Live Tickers state (null initial prices)
-  const [tickers, setTickers] = useState<any[]>([
-    { symbol: 'XAUUSD', name: 'Gold', price: null, change: null, isUp: null, source: '---' },
-    { symbol: 'XAGUSD', name: 'Silver', price: null, change: null, isUp: null, source: '---' },
-    { symbol: 'EURUSD', name: 'Euro / USD', price: null, change: null, isUp: null, source: '---' },
-    { symbol: 'GBPUSD', name: 'Pound / USD', price: null, change: null, isUp: null, source: '---' },
-    { symbol: 'USDJPY', name: 'USD / Yen', price: null, change: null, isUp: null, source: '---' },
-    { symbol: 'AUDUSD', name: 'AUD / USD', price: null, change: null, isUp: null, source: '---' },
-    { symbol: 'BTCUSD', name: 'Bitcoin', price: null, change: null, isUp: null, source: '---' },
-    { symbol: 'ETHUSD', name: 'Ethereum', price: null, change: null, isUp: null, source: '---' },
-  ]);
+  // Live Tickers state (initialized immediately from localStorage if available)
+  const [tickers, setTickers] = useState<TickerItem[]>(() => getStoredTickers());
 
-  const [liveStatus, setLiveStatus] = useState<'loading' | 'success' | 'error'>('loading');
+  const [liveStatus, setLiveStatus] = useState<'loading' | 'success' | 'error'>(() => {
+    const cached = getStoredTickers();
+    return cached.some((t) => typeof t.price === 'number' && Number.isFinite(t.price) && t.price > 0)
+      ? 'success'
+      : 'loading';
+  });
   const [isRefreshingPrices, setIsRefreshingPrices] = useState(false);
-  const [lastUpdateTime, setLastUpdateTime] = useState<string>('---');
-  const [dataSource, setDataSource] = useState<string>('---');
-  const [priceHistory, setPriceHistory] = useState<{ [symbol: string]: { price: number, time: string }[] }>({});
+  const [lastUpdateTime, setLastUpdateTime] = useState<string>(() => {
+    const cached = getStoredTickers();
+    return cached.some((t) => t.price !== null) ? 'Saqlangan' : '---';
+  });
+  const [dataSource, setDataSource] = useState<string>(() => {
+    const cached = getStoredTickers();
+    return cached.find((t) => t.source && t.source !== '---')?.source || '---';
+  });
+  const [priceHistory, setPriceHistory] = useState<{ [symbol: string]: PriceTick[] }>(() =>
+    getStoredPriceHistory()
+  );
 
   // Analyze page state
   const [selectedPair, setSelectedPair] = useState('XAUUSD');
@@ -607,60 +620,51 @@ export default function App() {
   }, [robotSignals]);
 
   const priceFetchInFlightRef = useRef(false);
+  const tickersRef = useRef<TickerItem[]>(tickers);
+  useEffect(() => {
+    tickersRef.current = tickers;
+  }, [tickers]);
 
-  // Real API Fetch via server-side proxy (avoids browser CORS / Failed to fetch errors)
-  const fetchLivePrices = async (retryCount = 0) => {
-    if (priceFetchInFlightRef.current && retryCount === 0) return;
+  // Direct independent fetch from free public APIs (Binance, Gold API, ER-API) with localStorage fallback
+  const fetchLivePrices = async () => {
+    if (priceFetchInFlightRef.current) return;
     priceFetchInFlightRef.current = true;
     setIsRefreshingPrices(true);
     try {
-      const res = await fetch('/api/live-prices', {
-        cache: 'no-store',
-        headers: { 'Accept': 'application/json' },
-      });
+      const result = await fetchPublicLivePrices(tickersRef.current);
 
-      const contentType = res.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        throw new Error(`Unexpected response type (${res.status})`);
+      setTickers(result.tickers);
+      if (result.anyFreshSuccess || result.hasAnyKnownPrice) {
+        setLastUpdateTime(result.timeNow);
+        setDataSource(result.activeSource);
+        setLiveStatus('success');
+      } else {
+        setLiveStatus('error');
       }
 
-      const data = await res.json();
-
-      if (!res.ok || !data?.success || !Array.isArray(data.tickers)) {
-        throw new Error(data?.error || 'Live prices API failed');
-      }
-
-      const timeNow = new Date().toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      });
-
-      setTickers(data.tickers);
-      setLastUpdateTime(timeNow);
-      setDataSource(data.source || 'Gold API');
-      setLiveStatus('success');
-
-      setPriceHistory((prev) => {
-        const updated = { ...prev };
-        data.tickers.forEach((item: any) => {
-          if (typeof item.price === 'number' && Number.isFinite(item.price)) {
-            if (!updated[item.symbol]) updated[item.symbol] = [];
-            updated[item.symbol] = [...updated[item.symbol], { price: item.price, time: timeNow }].slice(-100);
-          }
+      if (result.anyFreshSuccess) {
+        const nowTs = Date.now();
+        setPriceHistory((prev) => {
+          const updated: Record<string, PriceTick[]> = { ...prev };
+          result.tickers.forEach((item) => {
+            if (typeof item.price === 'number' && Number.isFinite(item.price) && item.price > 0) {
+              if (!updated[item.symbol]) updated[item.symbol] = [];
+              updated[item.symbol] = [
+                ...updated[item.symbol],
+                { price: item.price, time: result.timeNow, ts: nowTs },
+              ].slice(-200);
+            }
+          });
+          saveStoredPriceHistory(updated);
+          return updated;
         });
-        return updated;
-      });
-    } catch (err) {
-      if (retryCount < 1) {
-        console.warn('Live prices fetch transient issue, retrying...', err);
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-        priceFetchInFlightRef.current = false;
-        await fetchLivePrices(retryCount + 1);
-        return;
       }
-      console.warn('Live prices unavailable, will retry in 5s:', err);
-      setLiveStatus('error');
+    } catch (err) {
+      console.warn('Live prices fetch issue:', err);
+      const hasKnown = tickersRef.current.some(
+        (t) => typeof t.price === 'number' && Number.isFinite(t.price) && t.price > 0
+      );
+      setLiveStatus(hasKnown ? 'success' : 'error');
     } finally {
       priceFetchInFlightRef.current = false;
       setIsRefreshingPrices(false);
@@ -669,16 +673,11 @@ export default function App() {
 
   useEffect(() => {
     fetchLivePrices();
-  }, []);
-
-  // Poll every 10s normally, retry every 5s when in error state
-  useEffect(() => {
-    const delay = liveStatus === 'error' ? 5000 : 10000;
     const interval = setInterval(() => {
       fetchLivePrices();
-    }, delay);
+    }, 15000);
     return () => clearInterval(interval);
-  }, [liveStatus]);
+  }, []);
 
   // Robot scanning text rotation every 3 seconds when ON
   useEffect(() => {
@@ -815,28 +814,24 @@ export default function App() {
     setRobotCandlesStatus('loading');
     setRobotCandlesWarning('');
     try {
-      const res = await fetch(
-        `/api/candles?pair=${encodeURIComponent(pair)}&timeframe=${encodeURIComponent(tf)}`,
-        { cache: 'no-store', headers: { Accept: 'application/json' } }
-      );
-      const contentType = res.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        throw new Error('Shamlar tarixi yuklanmadi');
-      }
-      const data = await res.json();
-      if (!res.ok || !data?.success || !Array.isArray(data?.candles) || data.candles.length === 0) {
-        throw new Error(data?.error || 'Shamlar tarixi yuklanmadi');
-      }
-      setRobotCandles(data.candles);
+      const res = await fetchPublicCandles(pair, tf);
+      setRobotCandles(res.candles);
       setRobotCandlesPair(pair);
       setRobotCandlesTf(tf);
-      setRobotCandlesSource(data.source || 'Live');
+      setRobotCandlesSource(res.source);
+
+      if (res.buildingHistory) {
+        setRobotCandlesStatus('building');
+        setRobotCandlesWarning("Tarix yig'ilmoqda");
+        return { candles: res.candles, source: res.source };
+      }
+
       setRobotCandlesStatus('success');
       setRobotCandlesWarning('');
-      return { candles: data.candles, source: data.source || 'Live' };
+      return { candles: res.candles, source: res.source };
     } catch {
-      setRobotCandlesStatus('error');
-      setRobotCandlesWarning('Shamlar tarixi yuklanmadi');
+      setRobotCandlesStatus('building');
+      setRobotCandlesWarning("Tarix yig'ilmoqda");
       return { candles: [], source: '' };
     }
   };
@@ -2426,7 +2421,7 @@ export default function App() {
                   </button>
                 </div>
                 <div className="flex items-center gap-1.5 text-[10px]">
-                  {liveStatus === 'success' ? (
+                  {liveStatus === 'success' || tickers.some((t) => t.price !== null) ? (
                     <span className="text-emerald-400 font-bold flex items-center gap-1">
                       <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
                       ● LIVE • Yangilandi: {lastUpdateTime} • Manba: {dataSource}
@@ -2457,7 +2452,12 @@ export default function App() {
                       {item.price !== null ? item.price.toLocaleString() : '---'}
                     </div>
                     <div className="text-[10px] text-zinc-500 mt-0.5">
-                      {item.name} {item.price === null ? '(Yuklanmoqda...)' : item.source !== '---' ? `• ${item.source}` : ''}
+                      {item.name}
+                      {item.price === null && liveStatus === 'loading'
+                        ? ' (Yuklanmoqda...)'
+                        : item.source !== '---'
+                        ? ` • ${item.source}`
+                        : ''}
                     </div>
                   </div>
                 ))}
@@ -3048,13 +3048,18 @@ export default function App() {
                       <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[11px] font-bold">
                         📊 {Math.min(50, robotCandles.length)} ta {robotCandlesTf} sham yuklandi
                       </span>
+                    ) : robotCandlesStatus === 'building' ? (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[11px] font-bold">
+                        <Clock className="w-3 h-3" /> {robotCandlesWarning || "Tarix yig'ilmoqda"}
+                        {robotCandles.length > 0 ? ` (${robotCandles.length} ta sham)` : ''}
+                      </span>
                     ) : robotCandlesStatus === 'loading' ? (
                       <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-400 text-[11px] font-bold">
                         <RefreshCw className="w-3 h-3 animate-spin" /> Shamlar yuklanmoqda...
                       </span>
                     ) : robotCandlesStatus === 'error' ? (
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-500/10 border border-red-500/40 text-red-400 text-[11px] font-bold">
-                        <AlertTriangle className="w-3 h-3" /> {robotCandlesWarning || 'Shamlar tarixi yuklanmadi'}
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[11px] font-bold">
+                        <Clock className="w-3 h-3" /> Tarix yig'ilmoqda
                       </span>
                     ) : null}
                   </div>
