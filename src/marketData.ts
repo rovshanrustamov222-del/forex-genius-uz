@@ -34,37 +34,111 @@ export const INITIAL_TICKERS: TickerItem[] = [
 
 const LS_LAST_TICKERS_KEY = 'forex_last_tickers_v1';
 const LS_PRICE_HISTORY_KEY = 'forex_price_history_v1';
+const LS_FG_BTC_KEY = 'fg_btc';
+const LS_FG_ETH_KEY = 'fg_eth';
+
+function readSavedCryptoPrice(key: string): { price: number | null; change: number | null; source: string } {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return { price: null, change: null, source: '---' };
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('{')) {
+      const obj = JSON.parse(trimmed);
+      const p = Number(obj?.price);
+      const c = Number(obj?.change);
+      if (Number.isFinite(p) && p > 0) {
+        return {
+          price: Number(p.toFixed(2)),
+          change: Number.isFinite(c) ? Number(c.toFixed(2)) : null,
+          source: typeof obj?.source === 'string' && obj.source ? obj.source : 'CoinGecko',
+        };
+      }
+    } else {
+      const p = parseFloat(trimmed);
+      if (Number.isFinite(p) && p > 0) {
+        return { price: Number(p.toFixed(2)), change: null, source: 'CoinGecko' };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { price: null, change: null, source: '---' };
+}
+
+function saveCryptoKey(key: string, price: number | null): void {
+  if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) return;
+  try {
+    localStorage.setItem(key, String(Number(price.toFixed(2))));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export function getStoredTickers(): TickerItem[] {
   try {
     const raw = localStorage.getItem(LS_LAST_TICKERS_KEY);
-    if (!raw) return INITIAL_TICKERS;
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return INITIAL_TICKERS;
-
+    const parsed = raw ? JSON.parse(raw) : [];
     const bySymbol = new Map<string, any>();
-    for (const item of parsed) {
-      if (item && typeof item.symbol === 'string') {
-        bySymbol.set(item.symbol, item);
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (item && typeof item.symbol === 'string') {
+          bySymbol.set(item.symbol, item);
+        }
       }
     }
 
+    const fgBtc = readSavedCryptoPrice(LS_FG_BTC_KEY);
+    const fgEth = readSavedCryptoPrice(LS_FG_ETH_KEY);
+
     return INITIAL_TICKERS.map((base) => {
       const saved = bySymbol.get(base.symbol);
+      const savedPrice =
+        saved && typeof saved.price === 'number' && Number.isFinite(saved.price) && saved.price > 0
+          ? saved.price
+          : null;
+      const savedChange =
+        saved && typeof saved.change === 'number' && Number.isFinite(saved.change)
+          ? saved.change
+          : null;
+      const savedSource =
+        savedPrice !== null && typeof saved?.source === 'string' && saved.source ? saved.source : '---';
+
+      if (base.symbol === 'BTCUSD' && fgBtc.price !== null) {
+        const price = savedPrice ?? fgBtc.price;
+        const change = savedChange ?? fgBtc.change;
+        const source = savedSource !== '---' ? savedSource : fgBtc.source;
+        return {
+          symbol: base.symbol,
+          name: base.name,
+          price,
+          change,
+          isUp: change !== null ? change >= 0 : (typeof saved?.isUp === 'boolean' ? saved.isUp : null),
+          source,
+        };
+      }
+
+      if (base.symbol === 'ETHUSD' && fgEth.price !== null) {
+        const price = savedPrice ?? fgEth.price;
+        const change = savedChange ?? fgEth.change;
+        const source = savedSource !== '---' ? savedSource : fgEth.source;
+        return {
+          symbol: base.symbol,
+          name: base.name,
+          price,
+          change,
+          isUp: change !== null ? change >= 0 : (typeof saved?.isUp === 'boolean' ? saved.isUp : null),
+          source,
+        };
+      }
+
       if (!saved) return base;
-      const numPrice = typeof saved.price === 'number' && Number.isFinite(saved.price) && saved.price > 0
-        ? saved.price
-        : null;
-      const numChange = typeof saved.change === 'number' && Number.isFinite(saved.change)
-        ? saved.change
-        : null;
       return {
         symbol: base.symbol,
         name: base.name,
-        price: numPrice,
-        change: numChange,
-        isUp: numChange !== null ? numChange >= 0 : (typeof saved.isUp === 'boolean' ? saved.isUp : null),
-        source: numPrice !== null && typeof saved.source === 'string' && saved.source ? saved.source : '---',
+        price: savedPrice,
+        change: savedChange,
+        isUp: savedChange !== null ? savedChange >= 0 : (typeof saved.isUp === 'boolean' ? saved.isUp : null),
+        source: savedSource,
       };
     });
   } catch {
@@ -75,6 +149,14 @@ export function getStoredTickers(): TickerItem[] {
 export function saveStoredTickers(tickers: TickerItem[]): void {
   try {
     localStorage.setItem(LS_LAST_TICKERS_KEY, JSON.stringify(tickers));
+    const btc = tickers.find((t) => t.symbol === 'BTCUSD');
+    const eth = tickers.find((t) => t.symbol === 'ETHUSD');
+    if (btc && typeof btc.price === 'number' && btc.price > 0) {
+      saveCryptoKey(LS_FG_BTC_KEY, btc.price);
+    }
+    if (eth && typeof eth.price === 'number' && eth.price > 0) {
+      saveCryptoKey(LS_FG_ETH_KEY, eth.price);
+    }
   } catch {
     // ignore storage quota errors
   }
@@ -121,6 +203,118 @@ function getDecimals(symbol: string): number {
   return ['EURUSD', 'GBPUSD', 'AUDUSD'].includes(symbol.toUpperCase()) ? 4 : 2;
 }
 
+export async function fetchCryptoPrices(prevTickers: TickerItem[]): Promise<{
+  updates: Partial<Record<'BTCUSD' | 'ETHUSD', TickerItem>>;
+  anyFreshSuccess: boolean;
+  timeNow: string;
+}> {
+  const storedFallback = getStoredTickers();
+  const prevBtc =
+    prevTickers.find((t) => t.symbol === 'BTCUSD' && typeof t.price === 'number' && t.price > 0) ||
+    storedFallback.find((t) => t.symbol === 'BTCUSD');
+  const prevEth =
+    prevTickers.find((t) => t.symbol === 'ETHUSD' && typeof t.price === 'number' && t.price > 0) ||
+    storedFallback.find((t) => t.symbol === 'ETHUSD');
+
+  let btcPrice: number | null = null;
+  let btcChange: number | null = null;
+  let btcSource = '';
+
+  let ethPrice: number | null = null;
+  let ethChange: number | null = null;
+  let ethSource = '';
+
+  // 1. Try CoinGecko free API
+  try {
+    const cgData = await fetchJsonTimed(
+      'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum&vs_currencies=usd&include_24hr_change=true',
+      8000
+    );
+    const b = parseFloat(String(cgData?.bitcoin?.usd));
+    const bc = parseFloat(String(cgData?.bitcoin?.usd_24h_change));
+    if (Number.isFinite(b) && b > 0) {
+      btcPrice = Number(b.toFixed(2));
+      btcChange = Number.isFinite(bc) ? Number(bc.toFixed(2)) : null;
+      btcSource = 'CoinGecko';
+    }
+
+    const e = parseFloat(String(cgData?.ethereum?.usd));
+    const ec = parseFloat(String(cgData?.ethereum?.usd_24h_change));
+    if (Number.isFinite(e) && e > 0) {
+      ethPrice = Number(e.toFixed(2));
+      ethChange = Number.isFinite(ec) ? Number(ec.toFixed(2)) : null;
+      ethSource = 'CoinGecko';
+    }
+  } catch {
+    // CoinGecko failed, will fall back to Kraken below
+  }
+
+  // 2. Fallback Kraken if CoinGecko failed for BTC or ETH
+  if (btcPrice === null || ethPrice === null) {
+    try {
+      const krakenData = await fetchJsonTimed(
+        'https://api.kraken.com/0/public/Ticker?pair=XBTUSD,ETHUSD',
+        8000
+      );
+      const result = krakenData?.result;
+      const krBtc = parseFloat(String(result?.XXBTZUSD?.c?.[0] ?? result?.XBTUSD?.c?.[0]));
+      const krEth = parseFloat(String(result?.XETHZUSD?.c?.[0] ?? result?.ETHUSD?.c?.[0]));
+
+      if (btcPrice === null && Number.isFinite(krBtc) && krBtc > 0) {
+        btcPrice = Number(krBtc.toFixed(2));
+        btcSource = 'Kraken';
+      }
+      if (ethPrice === null && Number.isFinite(krEth) && krEth > 0) {
+        ethPrice = Number(krEth.toFixed(2));
+        ethSource = 'Kraken';
+      }
+    } catch {
+      // Kraken also failed; preserve previous/localStorage price
+    }
+  }
+
+  const updates: Partial<Record<'BTCUSD' | 'ETHUSD', TickerItem>> = {};
+  let anyFreshSuccess = false;
+
+  if (btcPrice !== null && btcPrice > 0) {
+    anyFreshSuccess = true;
+    saveCryptoKey(LS_FG_BTC_KEY, btcPrice);
+    updates.BTCUSD = {
+      symbol: 'BTCUSD',
+      name: 'Bitcoin',
+      price: btcPrice,
+      change: btcChange !== null ? btcChange : (prevBtc?.change ?? null),
+      isUp: btcChange !== null ? btcChange >= 0 : (prevBtc?.isUp ?? null),
+      source: btcSource || 'CoinGecko',
+    };
+  }
+
+  if (ethPrice !== null && ethPrice > 0) {
+    anyFreshSuccess = true;
+    saveCryptoKey(LS_FG_ETH_KEY, ethPrice);
+    updates.ETHUSD = {
+      symbol: 'ETHUSD',
+      name: 'Ethereum',
+      price: ethPrice,
+      change: ethChange !== null ? ethChange : (prevEth?.change ?? null),
+      isUp: ethChange !== null ? ethChange >= 0 : (prevEth?.isUp ?? null),
+      source: ethSource || 'CoinGecko',
+    };
+  }
+
+  const timeNow = new Date().toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+
+  return {
+    updates,
+    anyFreshSuccess,
+    timeNow,
+  };
+}
+
 export async function fetchPublicLivePrices(prevTickers: TickerItem[]): Promise<{
   tickers: TickerItem[];
   anyFreshSuccess: boolean;
@@ -139,56 +333,6 @@ export async function fetchPublicLivePrices(prevTickers: TickerItem[]): Promise<
 
   const updates = new Map<string, Partial<TickerItem>>();
   const activeSources: string[] = [];
-
-  const fetchCryptoPair = async (
-    cbProduct: 'BTC-USD' | 'ETH-USD',
-    krakenPair: 'XBTUSD' | 'ETHUSD'
-  ): Promise<{ price: number; source: string }> => {
-    try {
-      const data = await fetchJsonTimed(
-        `https://api.exchange.coinbase.com/products/${cbProduct}/ticker`
-      );
-      const p = parseFloat(String(data?.price));
-      if (Number.isFinite(p) && p > 0) {
-        return { price: Number(p.toFixed(2)), source: 'Coinbase' };
-      }
-      throw new Error(`Invalid Coinbase payload for ${cbProduct}`);
-    } catch {
-      const data = await fetchJsonTimed(
-        `https://api.kraken.com/0/public/Ticker?pair=${krakenPair}`
-      );
-      const resultObj = data?.result;
-      const firstKey =
-        resultObj && typeof resultObj === 'object' ? Object.keys(resultObj)[0] : undefined;
-      const p = firstKey ? parseFloat(String(resultObj[firstKey]?.c?.[0])) : NaN;
-      if (Number.isFinite(p) && p > 0) {
-        return { price: Number(p.toFixed(2)), source: 'Kraken' };
-      }
-      throw new Error(`Invalid Kraken payload for ${krakenPair}`);
-    }
-  };
-
-  const btcTask = (async () => {
-    const res = await fetchCryptoPair('BTC-USD', 'XBTUSD');
-    updates.set('BTCUSD', {
-      price: res.price,
-      change: null,
-      isUp: null,
-      source: res.source,
-    });
-    if (!activeSources.includes(res.source)) activeSources.push(res.source);
-  })();
-
-  const ethTask = (async () => {
-    const res = await fetchCryptoPair('ETH-USD', 'ETHUSD');
-    updates.set('ETHUSD', {
-      price: res.price,
-      change: null,
-      isUp: null,
-      source: res.source,
-    });
-    if (!activeSources.includes(res.source)) activeSources.push(res.source);
-  })();
 
   const xauTask = (async () => {
     const data = await fetchJsonTimed('https://api.gold-api.com/price/XAU');
@@ -241,7 +385,7 @@ export async function fetchPublicLivePrices(prevTickers: TickerItem[]): Promise<
     if (!activeSources.includes('ER-API')) activeSources.push('ER-API');
   })();
 
-  await Promise.allSettled([btcTask, ethTask, xauTask, xagTask, fxTask]);
+  await Promise.allSettled([xauTask, xagTask, fxTask]);
 
   const anyFreshSuccess = updates.size > 0;
   const nextTickers: TickerItem[] = INITIAL_TICKERS.map((base) => {

@@ -1102,60 +1102,50 @@ Return ONLY raw valid JSON (no markdown, no extra text):
         }
       })();
 
-      const fetchCrypto = async (
-        coinbasePair: 'BTC-USD' | 'ETH-USD',
-        krakenPair: 'XBTUSD' | 'ETHUSD'
-      ): Promise<{ price: number | null; change: number | null; source: string }> => {
+      const cryptoTask = (async () => {
         try {
           const data = await fetchJsonWithTimeout(
-            `https://api.exchange.coinbase.com/products/${coinbasePair}/ticker`
+            'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum&vs_currencies=usd&include_24hr_change=true'
           );
-          const p = parseFloat(String(data?.price));
-          if (Number.isFinite(p) && p > 0) {
-            return {
-              price: Number(p.toFixed(2)),
-              change: null,
-              source: 'Coinbase',
-            };
+          const bp = parseFloat(String(data?.bitcoin?.usd));
+          const bc = parseFloat(String(data?.bitcoin?.usd_24hr_change));
+          if (Number.isFinite(bp) && bp > 0) {
+            btcPrice = Number(bp.toFixed(2));
+            btcChange = Number.isFinite(bc) ? Number(bc.toFixed(2)) : null;
+            btcSource = 'CoinGecko';
           }
-          throw new Error(`Invalid Coinbase payload for ${coinbasePair}`);
-        } catch (err: any) {
-          errors.push(`${coinbasePair} Coinbase: ${err?.message || err}`);
-        }
-
-        try {
-          const data = await fetchJsonWithTimeout(
-            `https://api.kraken.com/0/public/Ticker?pair=${krakenPair}`
-          );
-          const resultObj = data?.result;
-          const firstKey =
-            resultObj && typeof resultObj === 'object' ? Object.keys(resultObj)[0] : undefined;
-          const p = firstKey ? parseFloat(String(resultObj[firstKey]?.c?.[0])) : NaN;
-          if (Number.isFinite(p) && p > 0) {
-            return {
-              price: Number(p.toFixed(2)),
-              change: null,
-              source: 'Kraken',
-            };
+          const ep = parseFloat(String(data?.ethereum?.usd));
+          const ec = parseFloat(String(data?.ethereum?.usd_24hr_change));
+          if (Number.isFinite(ep) && ep > 0) {
+            ethPrice = Number(ep.toFixed(2));
+            ethChange = Number.isFinite(ec) ? Number(ec.toFixed(2)) : null;
+            ethSource = 'CoinGecko';
           }
         } catch (err: any) {
-          errors.push(`${krakenPair} Kraken: ${err?.message || err}`);
+          errors.push(`Crypto CoinGecko: ${err?.message || err}`);
         }
 
-        return { price: null, change: null, source: '---' };
-      };
-
-      const btcTask = fetchCrypto('BTC-USD', 'XBTUSD').then((r) => {
-        btcPrice = r.price;
-        btcChange = r.change;
-        btcSource = r.source;
-      });
-
-      const ethTask = fetchCrypto('ETH-USD', 'ETHUSD').then((r) => {
-        ethPrice = r.price;
-        ethChange = r.change;
-        ethSource = r.source;
-      });
+        if (btcPrice === null || ethPrice === null) {
+          try {
+            const data = await fetchJsonWithTimeout(
+              'https://api.kraken.com/0/public/Ticker?pair=XBTUSD,ETHUSD'
+            );
+            const resultObj = data?.result;
+            const krBtc = parseFloat(String(resultObj?.XXBTZUSD?.c?.[0] ?? resultObj?.XBTUSD?.c?.[0]));
+            const krEth = parseFloat(String(resultObj?.XETHZUSD?.c?.[0] ?? resultObj?.ETHUSD?.c?.[0]));
+            if (btcPrice === null && Number.isFinite(krBtc) && krBtc > 0) {
+              btcPrice = Number(krBtc.toFixed(2));
+              btcSource = 'Kraken';
+            }
+            if (ethPrice === null && Number.isFinite(krEth) && krEth > 0) {
+              ethPrice = Number(krEth.toFixed(2));
+              ethSource = 'Kraken';
+            }
+          } catch (err: any) {
+            errors.push(`Crypto Kraken: ${err?.message || err}`);
+          }
+        }
+      })();
 
       const fxTask = (async (): Promise<Record<string, number> | null> => {
         try {
@@ -1170,11 +1160,10 @@ Return ONLY raw valid JSON (no markdown, no extra text):
         return null;
       })();
 
-      const [, , , , fxResult] = await Promise.allSettled([
+      const [, , , fxResult] = await Promise.allSettled([
         goldTask,
         silverTask,
-        btcTask,
-        ethTask,
+        cryptoTask,
         fxTask,
       ]);
 

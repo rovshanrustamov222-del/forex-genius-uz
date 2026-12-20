@@ -19,8 +19,10 @@ import RazgonEarlyWarning, {
 import {
   getStoredTickers,
   getStoredPriceHistory,
+  saveStoredTickers,
   saveStoredPriceHistory,
   fetchPublicLivePrices,
+  fetchCryptoPrices,
   fetchPublicCandles,
   computeLiveRazgonStatus,
   TickerItem,
@@ -620,12 +622,14 @@ export default function App() {
   }, [robotSignals]);
 
   const priceFetchInFlightRef = useRef(false);
+  const cryptoFetchInFlightRef = useRef(false);
+  const lastCryptoFetchTsRef = useRef(0);
   const tickersRef = useRef<TickerItem[]>(tickers);
   useEffect(() => {
     tickersRef.current = tickers;
   }, [tickers]);
 
-  // Direct independent fetch from free public APIs (Coinbase/Kraken, Gold API, ER-API) with localStorage fallback
+  // Direct independent fetch for Gold API & ER-API (never overwrites BTC/ETH with null)
   const fetchLivePrices = async () => {
     if (priceFetchInFlightRef.current) return;
     priceFetchInFlightRef.current = true;
@@ -633,13 +637,36 @@ export default function App() {
     try {
       const result = await fetchPublicLivePrices(tickersRef.current);
 
-      setTickers(result.tickers);
+      const nonCryptoMap = new Map<string, TickerItem>();
+      result.tickers.forEach((item) => {
+        if (item.symbol !== 'BTCUSD' && item.symbol !== 'ETHUSD') {
+          nonCryptoMap.set(item.symbol, item);
+        }
+      });
+
+      setTickers((prev) => {
+        const merged = prev.map((existing) => {
+          if (existing.symbol === 'BTCUSD' || existing.symbol === 'ETHUSD') {
+            return existing;
+          }
+          const nextItem = nonCryptoMap.get(existing.symbol);
+          if (nextItem && typeof nextItem.price === 'number' && Number.isFinite(nextItem.price) && nextItem.price > 0) {
+            return nextItem;
+          }
+          return existing;
+        });
+        saveStoredTickers(merged);
+        return merged;
+      });
+
       if (result.anyFreshSuccess || result.hasAnyKnownPrice) {
         setLastUpdateTime(result.timeNow);
         setDataSource(result.activeSource);
         setLiveStatus('success');
       } else {
-        setLiveStatus('error');
+        setLiveStatus((prev) =>
+          tickersRef.current.some((t) => typeof t.price === 'number' && t.price > 0) ? 'success' : prev === 'success' ? 'success' : 'error'
+        );
       }
 
       if (result.anyFreshSuccess) {
@@ -647,7 +674,13 @@ export default function App() {
         setPriceHistory((prev) => {
           const updated: Record<string, PriceTick[]> = { ...prev };
           result.tickers.forEach((item) => {
-            if (typeof item.price === 'number' && Number.isFinite(item.price) && item.price > 0) {
+            if (
+              item.symbol !== 'BTCUSD' &&
+              item.symbol !== 'ETHUSD' &&
+              typeof item.price === 'number' &&
+              Number.isFinite(item.price) &&
+              item.price > 0
+            ) {
               if (!updated[item.symbol]) updated[item.symbol] = [];
               updated[item.symbol] = [
                 ...updated[item.symbol],
@@ -671,12 +704,74 @@ export default function App() {
     }
   };
 
+  // Separate try/catch for BTCUSD & ETHUSD (CoinGecko -> Kraken fallback) every 30s
+  const fetchCryptoLivePrices = async (force = false) => {
+    if (cryptoFetchInFlightRef.current) return;
+    const now = Date.now();
+    if (!force && lastCryptoFetchTsRef.current > 0 && now - lastCryptoFetchTsRef.current < 28000) {
+      return;
+    }
+    cryptoFetchInFlightRef.current = true;
+    try {
+      const result = await fetchCryptoPrices(tickersRef.current);
+      lastCryptoFetchTsRef.current = Date.now();
+
+      if (result.anyFreshSuccess) {
+        setTickers((prev) => {
+          const merged = prev.map((existing) => {
+            if (existing.symbol === 'BTCUSD' && result.updates.BTCUSD) {
+              return result.updates.BTCUSD;
+            }
+            if (existing.symbol === 'ETHUSD' && result.updates.ETHUSD) {
+              return result.updates.ETHUSD;
+            }
+            return existing;
+          });
+          saveStoredTickers(merged);
+          return merged;
+        });
+
+        setLastUpdateTime(result.timeNow);
+        setLiveStatus('success');
+
+        const nowTs = Date.now();
+        setPriceHistory((prev) => {
+          const updated: Record<string, PriceTick[]> = { ...prev };
+          (['BTCUSD', 'ETHUSD'] as const).forEach((sym) => {
+            const item = result.updates[sym];
+            if (item && typeof item.price === 'number' && Number.isFinite(item.price) && item.price > 0) {
+              if (!updated[sym]) updated[sym] = [];
+              updated[sym] = [
+                ...updated[sym],
+                { price: item.price, time: result.timeNow, ts: nowTs },
+              ].slice(-200);
+            }
+          });
+          saveStoredPriceHistory(updated);
+          return updated;
+        });
+      }
+    } catch (err) {
+      console.warn('Crypto live prices fetch issue:', err);
+    } finally {
+      cryptoFetchInFlightRef.current = false;
+    }
+  };
+
   useEffect(() => {
     fetchLivePrices();
     const interval = setInterval(() => {
       fetchLivePrices();
     }, 15000);
     return () => clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    fetchCryptoLivePrices();
+    const cryptoInterval = setInterval(() => {
+      fetchCryptoLivePrices();
+    }, 30000);
+    return () => clearInterval(cryptoInterval);
   }, []);
 
   // Robot scanning text rotation every 3 seconds when ON
@@ -2376,7 +2471,10 @@ export default function App() {
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-semibold text-zinc-400 uppercase tracking-widest">{t.liveTickers}</span>
                   <button
-                    onClick={() => fetchLivePrices()}
+                    onClick={() => {
+                      fetchLivePrices();
+                      fetchCryptoLivePrices(true);
+                    }}
                     disabled={isRefreshingPrices}
                     className="p-1.5 hover:bg-zinc-800 rounded-lg text-amber-400 transition-colors disabled:opacity-50"
                     title="Yangilash"
