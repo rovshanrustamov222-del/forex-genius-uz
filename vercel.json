@@ -1,4 +1,8 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
   "headers": [
     {
       "source": "/.well-known/assetlinks.json",
@@ -12,11 +16,7 @@
   ],
   "rewrites": [
     {
-      "source": "/.well-known/assetlinks.json",
-      "destination": "/.well-known/assetlinks.json"
-    },
-    {
-      "source": "/((?!\\.well-known/|api/).*)",
+      "source": "/((?!\\.well-known).*)",
       "destination": "/index.html"
     }
   ]
