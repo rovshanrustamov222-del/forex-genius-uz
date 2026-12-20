@@ -31,6 +31,8 @@ import {
 } from './marketData';
 import {
   supabase,
+  SUPABASE_URL,
+  SUPABASE_ANON_KEY,
   DEFAULT_SETTINGS,
   AppSettings,
   RazgonAlertSettings,
@@ -298,6 +300,7 @@ export default function App() {
   const [robotInterval, setRobotInterval] = useState('15 daqiqa');
   const [scanStatusText, setScanStatusText] = useState('XAUUSD tekshirilmoqda...');
   const [isRobotAnalyzing, setIsRobotAnalyzing] = useState(false);
+  const [isRobotCheckCooldown, setIsRobotCheckCooldown] = useState(false);
   const [robotError, setRobotError] = useState<string>('');
   const [robotHistoryNotice, setRobotHistoryNotice] = useState<string>('');
   const [robotCandles, setRobotCandles] = useState<Array<{ time: string; open: number; high: number; low: number; close: number }>>([]);
@@ -830,9 +833,11 @@ export default function App() {
   const triggerRobotCheckRef = useRef<() => Promise<void>>(async () => {});
 
   const triggerRobotCheck = async () => {
-    if (isRobotAnalyzing) return;
+    if (isRobotAnalyzing || isRobotCheckCooldown) return;
     setRobotError('');
     setRobotHistoryNotice('');
+    setIsRobotCheckCooldown(true);
+    setTimeout(() => setIsRobotCheckCooldown(false), 2000);
 
     if (!appSettings.robot_global_active && !isAdmin) {
       setRobotError("Robot admin tomonidan vaqtincha to'xtatilgan");
@@ -1085,6 +1090,7 @@ export default function App() {
     if (!forceCheck && !earlyWarningSettings.enabled) return;
 
     const pairsToWatch = earlyWarningSettings.pairs.length > 0 ? earlyWarningSettings.pairs : ['XAUUSD'];
+    const startedAt = Date.now();
     earlyScanInFlightRef.current = true;
     setIsEarlyScanning(true);
 
@@ -1169,8 +1175,16 @@ export default function App() {
           : `${loadedCount} ta juftlik jonli tiklari tekshirildi — Kutilmoqda`
       );
     } finally {
-      earlyScanInFlightRef.current = false;
-      setIsEarlyScanning(false);
+      const remaining = forceCheck ? Math.max(0, 2000 - (Date.now() - startedAt)) : 0;
+      if (remaining > 0) {
+        setTimeout(() => {
+          earlyScanInFlightRef.current = false;
+          setIsEarlyScanning(false);
+        }, remaining);
+      } else {
+        earlyScanInFlightRef.current = false;
+        setIsEarlyScanning(false);
+      }
     }
   };
 
@@ -1515,12 +1529,44 @@ export default function App() {
     });
   };
 
+  const compressChartDataUrl = (dataUrl: string): Promise<{ dataUrl: string; imageBase64: string; mimeType: string }> => {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const maxWidth = 1280;
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const targetWidth = Math.max(1, Math.round(img.width * scale));
+        const targetHeight = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetWidth;
+        canvas.height = targetHeight;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas context unavailable'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+        const compressedUrl = canvas.toDataURL('image/jpeg', 0.8);
+        const imageBase64 = compressedUrl.replace(/^data:[^;]+;base64,/, '');
+        resolve({ dataUrl: compressedUrl, imageBase64, mimeType: 'image/jpeg' });
+      };
+      img.onerror = () => reject(new Error('Image load failed'));
+      img.src = dataUrl;
+    });
+  };
+
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
       const reader = new FileReader();
-      reader.onload = (event) => {
-        setChartImage(event.target?.result as string);
+      reader.onload = async (event) => {
+        const rawUrl = event.target?.result as string;
+        try {
+          const compressed = await compressChartDataUrl(rawUrl);
+          setChartImage(compressed.dataUrl);
+        } catch {
+          setChartImage(rawUrl);
+        }
         setAnalysisResult(null);
         setUploadWarning('');
       };
@@ -1541,17 +1587,21 @@ export default function App() {
     }
   };
 
-  const capturePhoto = () => {
+  const capturePhoto = async () => {
     if (videoRef.current) {
       const canvas = document.createElement('canvas');
-      canvas.width = videoRef.current.videoWidth || 640;
-      canvas.height = videoRef.current.videoHeight || 480;
+      const rawW = videoRef.current.videoWidth || 640;
+      const rawH = videoRef.current.videoHeight || 480;
+      const scale = rawW > 1280 ? 1280 / rawW : 1;
+      canvas.width = Math.max(1, Math.round(rawW * scale));
+      canvas.height = Math.max(1, Math.round(rawH * scale));
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/jpeg');
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
         setChartImage(dataUrl);
         setAnalysisResult(null);
+        setUploadWarning('');
       }
       const stream = videoRef.current.srcObject as MediaStream;
       stream?.getTracks().forEach(track => track.stop());
@@ -1675,14 +1725,7 @@ export default function App() {
     setIsScanning(true);
     setAnalysisResult(null);
     setRazgonResult(null);
-
     setScanStepText("AI grafikni o'qiyapti...");
-    setTimeout(() => {
-      setScanStepText("Trend aniqlanmoqda...");
-    }, 1000);
-    setTimeout(() => {
-      setScanStepText("Signal tayyorlanmoqda...");
-    }, 2000);
 
     if (!userProfile.isVip && !isAdmin) {
       setUserProfile((prev: any) => ({
@@ -1692,71 +1735,149 @@ export default function App() {
     }
 
     try {
-      const selectedTicker = tickers.find((t) => t.symbol === selectedPair);
-      const livePricesMap: Record<string, number> = {};
-      tickers.forEach((t) => {
-        if (typeof t.price === 'number' && Number.isFinite(t.price) && t.price > 0) {
-          livePricesMap[t.symbol] = t.price;
-        }
-      });
+      const { imageBase64, mimeType } = await compressChartDataUrl(chartImage!);
 
-      const res = await fetch('/api/analyze-chart', {
+      const res = await fetch(`${SUPABASE_URL}/functions/v1/grafik-tahlil`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+          apikey: SUPABASE_ANON_KEY,
+        },
         body: JSON.stringify({
-          image: chartImage,
-          strategy: selectedStrategy,
-          pair: selectedPair,
-          livePrice: selectedTicker?.price ?? undefined,
-          livePrices: livePricesMap,
-        })
+          imageBase64,
+          mimeType,
+          symbol: selectedPair,
+        }),
       });
+
       const contentType = res.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        setIsScanning(false);
-        setUploadWarning('Grafik tahlil tez orada');
-        return;
+      const rawBody = await res.text();
+      let data: any = null;
+      if (contentType.includes('application/json') || rawBody.trim().startsWith('{')) {
+        try {
+          data = JSON.parse(rawBody);
+        } catch {
+          data = null;
+        }
       }
-      const data = await res.json();
-      
+
       setIsScanning(false);
-      if (!data.success || !data.analysis) {
-        setUploadWarning(data.comingSoon || !res.ok ? 'Grafik tahlil tez orada' : (data.error || 'Grafik tahlil tez orada'));
+
+      if (!res.ok || data?.success === false || data?.error) {
+        setUploadWarning("Tahlil qilib bo'lmadi, qayta urinib ko'ring");
         return;
       }
 
-      const result = data.analysis;
-      setAnalysisResult(result);
+      const textPayload =
+        typeof data === 'string'
+          ? data
+          : typeof data?.analysis === 'string'
+          ? data.analysis
+          : typeof data?.result === 'string'
+          ? data.result
+          : typeof data?.text === 'string'
+          ? data.text
+          : typeof data?.reply === 'string'
+          ? data.reply
+          : typeof data?.message === 'string'
+          ? data.message
+          : !data && rawBody.trim()
+          ? rawBody.trim()
+          : null;
 
-      const historyItem = {
-        id: Date.now(),
-        date: new Date().toISOString().replace('T', ' ').substring(0, 16),
-        pair: result.pair || selectedPair,
-        type: result.signal || 'BUY',
-        result: 'OCHIQ',
-        profit: 'Ochiq',
-        entry: result.entry || '---',
-        tf: result.timeframe || selectedTimeframe,
-        strategy: selectedStrategy,
-        source: 'Manual',
-        thumbnail: chartImage
-      };
-      setHistoryList(prev => [historyItem, ...prev]);
+      if (textPayload) {
+        const cleanText = textPayload.trim();
+        if (!cleanText) {
+          setUploadWarning("Tahlil qilib bo'lmadi, qayta urinib ko'ring");
+          return;
+        }
+        const upper = cleanText.toUpperCase();
+        const inferredSignal = upper.includes('BUY') ? 'BUY' : upper.includes('SELL') ? 'SELL' : 'TAHLIL';
+        const textResult = {
+          pair: selectedPair,
+          timeframe: selectedTimeframe,
+          strategy: selectedStrategy,
+          signal: inferredSignal,
+          text: cleanText,
+          reason: cleanText,
+        };
+        setAnalysisResult(textResult);
 
-      saveSignal({
-        phone: userProfile.phone || '',
-        pair: String(result.pair || selectedPair),
-        signal: String(result.signal || 'KUTISH'),
-        entry: String(result.entry || '---'),
-        stop_loss: String(result.stopLoss || '---'),
-        take_profit: String(result.takeProfit1 || result.takeProfit || '---'),
-        strategy: selectedStrategy,
-        reason: String(result.reason || ''),
-        confidence: result.confidence,
-        source: 'Manual',
-      }).then((res) => {
-        if (res.serverConnected) setServerConnected(true);
-      });
+        const historyItem = {
+          id: Date.now(),
+          date: new Date().toISOString().replace('T', ' ').substring(0, 16),
+          pair: selectedPair,
+          type: inferredSignal,
+          result: 'OCHIQ',
+          profit: 'Ochiq',
+          entry: '---',
+          tf: selectedTimeframe,
+          strategy: selectedStrategy,
+          source: 'Manual',
+          thumbnail: chartImage,
+        };
+        setHistoryList((prev) => [historyItem, ...prev]);
+
+        saveSignal({
+          phone: userProfile.phone || '',
+          pair: selectedPair,
+          signal: inferredSignal,
+          entry: '---',
+          stop_loss: '---',
+          take_profit: '---',
+          strategy: selectedStrategy,
+          reason: cleanText,
+          source: 'Manual',
+        }).then((r) => {
+          if (r.serverConnected) setServerConnected(true);
+        });
+      } else {
+        const obj = data?.analysis && typeof data.analysis === 'object' ? data.analysis : data;
+        if (!obj || (typeof obj !== 'object') || (!obj.signal && !obj.reason && !obj.text && !obj.entry)) {
+          setUploadWarning("Tahlil qilib bo'lmadi, qayta urinib ko'ring");
+          return;
+        }
+
+        const result = {
+          ...obj,
+          pair: obj.pair || selectedPair,
+          timeframe: obj.timeframe || selectedTimeframe,
+          strategy: obj.strategy || selectedStrategy,
+          reason: obj.reason || obj.text || '',
+        };
+        setAnalysisResult(result);
+
+        const historyItem = {
+          id: Date.now(),
+          date: new Date().toISOString().replace('T', ' ').substring(0, 16),
+          pair: result.pair || selectedPair,
+          type: result.signal || 'BUY',
+          result: 'OCHIQ',
+          profit: 'Ochiq',
+          entry: result.entry || '---',
+          tf: result.timeframe || selectedTimeframe,
+          strategy: selectedStrategy,
+          source: 'Manual',
+          thumbnail: chartImage,
+        };
+        setHistoryList((prev) => [historyItem, ...prev]);
+
+        saveSignal({
+          phone: userProfile.phone || '',
+          pair: String(result.pair || selectedPair),
+          signal: String(result.signal || 'KUTISH'),
+          entry: String(result.entry || '---'),
+          stop_loss: String(result.stopLoss || '---'),
+          take_profit: String(result.takeProfit1 || result.takeProfit || '---'),
+          strategy: selectedStrategy,
+          reason: String(result.reason || ''),
+          confidence: result.confidence,
+          source: 'Manual',
+        }).then((r) => {
+          if (r.serverConnected) setServerConnected(true);
+        });
+      }
 
       if (!userProfile.isVip && !isAdmin && userProfile.phone) {
         const usedToday = Math.max(0, freeDailyLimit - Math.max(0, userProfile.freeAnalysesToday - 1));
@@ -1764,7 +1885,7 @@ export default function App() {
       }
     } catch {
       setIsScanning(false);
-      setUploadWarning('Grafik tahlil tez orada');
+      setUploadWarning("Tahlil qilib bo'lmadi, qayta urinib ko'ring");
     }
   };
 
@@ -2662,7 +2783,9 @@ export default function App() {
                   <div>
                     <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
                       <span>{analysisResult.pair}</span>
-                      <span className="text-xs bg-zinc-800 px-2 py-0.5 rounded text-zinc-300 font-mono">{analysisResult.timeframe}</span>
+                      {analysisResult.timeframe && (
+                        <span className="text-xs bg-zinc-800 px-2 py-0.5 rounded text-zinc-300 font-mono">{analysisResult.timeframe}</span>
+                      )}
                     </h3>
                     {analysisResult.currentPrice && (
                       <p className="text-xs text-amber-400 font-mono mt-1 font-bold">Grafikdan o'qilgan narx: {analysisResult.currentPrice}</p>
@@ -2673,84 +2796,110 @@ export default function App() {
                       </span>
                     </div>
                   </div>
-                  <div className={`px-4 py-1.5 rounded-xl font-black text-xs ${
-                    analysisResult.signal === 'BUY' 
-                      ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' 
-                      : analysisResult.signal === 'SELL' 
-                      ? 'bg-red-500/20 text-red-400 border border-red-500/40' 
-                      : 'bg-amber-500/20 text-amber-400 border border-amber-500/40'
-                  }`}>
-                    {analysisResult.signal}
-                  </div>
-                </div>
-
-                {(() => {
-                  const rawElements = analysisResult.strategyElements;
-                  const elements = Array.isArray(rawElements) 
-                    ? rawElements 
-                    : typeof rawElements === 'string'
-                    ? rawElements.split(/,|\n/)
-                    : [String(rawElements || 'Strategiya elementlari topildi')];
-
-                  return elements.length > 0 ? (
-                    <div className="bg-zinc-950 p-4 rounded-2xl border border-zinc-800 space-y-2">
-                      <span className="text-[11px] font-extrabold text-amber-400 block uppercase tracking-wider">Topilgan Strategiya Elementlari:</span>
-                      <div className="space-y-1.5">
-                        {elements.map((el: any, idx: number) => (
-                          <div key={idx} className="flex items-center gap-2 text-xs text-zinc-300 font-medium">
-                            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                            <span>{typeof el === 'string' ? el.trim() : String(el)}</span>
-                          </div>
-                        ))}
-                      </div>
+                  {analysisResult.signal && (
+                    <div className={`px-4 py-1.5 rounded-xl font-black text-xs ${
+                      analysisResult.signal === 'BUY' 
+                        ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' 
+                        : analysisResult.signal === 'SELL' 
+                        ? 'bg-red-500/20 text-red-400 border border-red-500/40' 
+                        : 'bg-amber-500/20 text-amber-400 border border-amber-500/40'
+                    }`}>
+                      {analysisResult.signal}
                     </div>
-                  ) : null;
-                })()}
-
-                <div className="bg-zinc-950 p-4 rounded-2xl border border-zinc-800 space-y-2">
-                  <div className="flex justify-between text-xs">
-                    <span className="text-zinc-400 font-semibold">{t.confidence}</span>
-                    <span className="text-amber-400 font-black font-mono">{analysisResult.confidence}%</span>
-                  </div>
-                  <div className="w-full h-2.5 bg-zinc-900 rounded-full overflow-hidden">
-                    <div 
-                      className="h-full bg-gradient-to-r from-amber-500 to-amber-300 rounded-full transition-all duration-1000"
-                      style={{ width: `${analysisResult.confidence}%` }}
-                    ></div>
-                  </div>
+                  )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  {[
-                    { label: t.entryArea, val: analysisResult.entry, key: 'entry' },
-                    { label: t.stopLoss, val: analysisResult.stopLoss, key: 'sl', isRed: true },
-                    { label: t.riskReward, val: analysisResult.riskReward, key: 'rr' },
-                    { label: t.takeProfit1, val: analysisResult.takeProfit1, key: 'tp1', isGreen: true },
-                    { label: t.takeProfit2, val: analysisResult.takeProfit2, key: 'tp2', isGreen: true },
-                    { label: t.takeProfit3, val: analysisResult.takeProfit3, key: 'tp3', isGreen: true },
-                  ].map((item, idx) => (
-                    <div key={idx} className="bg-zinc-950 p-3 rounded-xl border border-zinc-800 flex items-center justify-between">
-                      <div>
-                        <span className="text-zinc-500 block text-[10px]">{item.label}</span>
-                        <span className={`font-bold font-mono text-sm ${item.isRed ? 'text-red-400' : item.isGreen ? 'text-emerald-400' : 'text-white'}`}>
-                          {item.val || '-'}
-                        </span>
-                      </div>
-                      <button 
-                        onClick={() => copyToClipboard(item.val, item.key)}
-                        className="p-2 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 rounded-lg transition-colors"
+                {analysisResult.text && !analysisResult.entry && !analysisResult.stopLoss ? (
+                  <div className="bg-zinc-950/90 p-4 rounded-2xl border border-zinc-800 text-xs sm:text-sm text-zinc-200 leading-relaxed whitespace-pre-line">
+                    <div className="flex items-center justify-between mb-2">
+                      <strong className="text-amber-400">AI Grafik Tahlili:</strong>
+                      <button
+                        type="button"
+                        onClick={() => copyToClipboard(analysisResult.text, 'full-text')}
+                        className="p-1.5 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 rounded-lg transition-colors"
                         title="Nusxalash"
                       >
-                        {copiedField === item.key ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                        {copiedField === 'full-text' ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
                       </button>
                     </div>
-                  ))}
-                </div>
+                    {analysisResult.text}
+                  </div>
+                ) : (
+                  <>
+                    {(() => {
+                      const rawElements = analysisResult.strategyElements;
+                      if (!rawElements) return null;
+                      const elements = Array.isArray(rawElements) 
+                        ? rawElements 
+                        : typeof rawElements === 'string'
+                        ? rawElements.split(/,|\n/)
+                        : [String(rawElements)];
 
-                <div className="bg-zinc-950/90 p-4 rounded-2xl border border-zinc-800 text-xs text-zinc-300 leading-relaxed">
-                  <strong className="text-amber-400 block mb-1">AI Tahlil Sababi:</strong>
-                  {analysisResult.reason}
-                </div>
+                      return elements.length > 0 ? (
+                        <div className="bg-zinc-950 p-4 rounded-2xl border border-zinc-800 space-y-2">
+                          <span className="text-[11px] font-extrabold text-amber-400 block uppercase tracking-wider">Topilgan Strategiya Elementlari:</span>
+                          <div className="space-y-1.5">
+                            {elements.map((el: any, idx: number) => (
+                              <div key={idx} className="flex items-center gap-2 text-xs text-zinc-300 font-medium">
+                                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                                <span>{typeof el === 'string' ? el.trim() : String(el)}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null;
+                    })()}
+
+                    {analysisResult.confidence !== undefined && analysisResult.confidence !== null && (
+                      <div className="bg-zinc-950 p-4 rounded-2xl border border-zinc-800 space-y-2">
+                        <div className="flex justify-between text-xs">
+                          <span className="text-zinc-400 font-semibold">{t.confidence}</span>
+                          <span className="text-amber-400 font-black font-mono">{analysisResult.confidence}%</span>
+                        </div>
+                        <div className="w-full h-2.5 bg-zinc-900 rounded-full overflow-hidden">
+                          <div 
+                            className="h-full bg-gradient-to-r from-amber-500 to-amber-300 rounded-full transition-all duration-1000"
+                            style={{ width: `${analysisResult.confidence}%` }}
+                          ></div>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      {[
+                        { label: t.entryArea, val: analysisResult.entry, key: 'entry' },
+                        { label: t.stopLoss, val: analysisResult.stopLoss, key: 'sl', isRed: true },
+                        { label: t.riskReward, val: analysisResult.riskReward, key: 'rr' },
+                        { label: t.takeProfit1, val: analysisResult.takeProfit1, key: 'tp1', isGreen: true },
+                        { label: t.takeProfit2, val: analysisResult.takeProfit2, key: 'tp2', isGreen: true },
+                        { label: t.takeProfit3, val: analysisResult.takeProfit3, key: 'tp3', isGreen: true },
+                      ].map((item, idx) => (
+                        <div key={idx} className="bg-zinc-950 p-3 rounded-xl border border-zinc-800 flex items-center justify-between">
+                          <div>
+                            <span className="text-zinc-500 block text-[10px]">{item.label}</span>
+                            <span className={`font-bold font-mono text-sm ${item.isRed ? 'text-red-400' : item.isGreen ? 'text-emerald-400' : 'text-white'}`}>
+                              {item.val || '-'}
+                            </span>
+                          </div>
+                          <button 
+                            onClick={() => copyToClipboard(item.val, item.key)}
+                            className="p-2 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 rounded-lg transition-colors"
+                            title="Nusxalash"
+                          >
+                            {copiedField === item.key ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+
+                    {analysisResult.reason && (
+                      <div className="bg-zinc-950/90 p-4 rounded-2xl border border-zinc-800 text-xs text-zinc-300 leading-relaxed whitespace-pre-line">
+                        <strong className="text-amber-400 block mb-1">AI Tahlil Sababi:</strong>
+                        {analysisResult.reason}
+                      </div>
+                    )}
+                  </>
+                )}
 
                 <p className="text-[10px] text-zinc-500 text-center italic">
                   {t.disclaimer}
@@ -2944,13 +3093,13 @@ export default function App() {
 
                     <button 
                       onClick={triggerRobotCheck}
-                      disabled={liveStatus !== 'success' || isRobotAnalyzing}
+                      disabled={liveStatus !== 'success' || isRobotAnalyzing || isRobotCheckCooldown}
                       className="px-6 py-4 bg-zinc-900 hover:bg-zinc-800 text-amber-400 border border-amber-500/40 rounded-2xl font-bold text-xs flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
                     >
-                      <RefreshCw className={`w-4 h-4 ${isRobotAnalyzing ? 'animate-spin' : ''}`} />
+                      <RefreshCw className={`w-4 h-4 ${isRobotAnalyzing || isRobotCheckCooldown ? 'animate-spin' : ''}`} />
                       <span>
-                        {isRobotAnalyzing
-                          ? "Hisoblanmoqda..."
+                        {isRobotAnalyzing || isRobotCheckCooldown
+                          ? 'Tekshirilmoqda...'
                           : liveStatus === 'success'
                           ? 'Hozir tekshirish'
                           : 'Narx yuklanmoqda'}

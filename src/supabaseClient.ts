@@ -1,7 +1,7 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
-const SUPABASE_URL = "https://ytnkqvbvcedmfoiqlchg.supabase.co";
-const SUPABASE_ANON_KEY = "sb_publishable_VESKAwPOKau9LKPmdR7vew_wF3w7dQ6";
+export const SUPABASE_URL = "https://ytnkqvbvcedmfoiqlchg.supabase.co";
+export const SUPABASE_ANON_KEY = "sb_publishable_VESKAwPOKau9LKPmdR7vew_wF3w7dQ6";
 
 export const ADMIN_PHONE_DIGITS = '998941709193';
 export const ADMIN_PHONE_CANONICAL = '+998941709193';
