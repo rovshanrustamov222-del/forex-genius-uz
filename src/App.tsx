@@ -505,7 +505,10 @@ export default function App() {
           const found = lookup.user;
           const usedToday = Number(found.analyses_today || 0);
           const rawTg = found.telegram || '';
-          const cleanTg = rawTg.replace(/\s*\([^)]*@[^)]*\)\s*$/, '').trim();
+          const cleanTg = rawTg
+            .replace(/\s*\([^)]*@[^)]*\)\s*$/, '')
+            .replace(/@+/g, '')
+            .trim();
           setUserProfile({
             phone: found.phone,
             name: found.name || googleName,
@@ -528,6 +531,7 @@ export default function App() {
         } else {
           const existingTg = (lookup.user?.telegram || '')
             .replace(/\s*\([^)]*@[^)]*\)\s*$/, '')
+            .replace(/@+/g, '')
             .trim();
           setPendingGoogleUser({ email, name: lookup.user?.name || googleName });
           setGooglePhoneInput('+998 ');
@@ -1569,7 +1573,7 @@ export default function App() {
         name: pendingGoogleUser.name,
         email: pendingGoogleUser.email,
         phone: googlePhoneInput,
-        telegram: googleTelegramInput,
+        telegram: googleTelegramInput.trim().replace(/@+/g, ''),
       });
       setServerConnected(res.serverConnected);
       if (!res.ok || !res.user) {
@@ -1581,6 +1585,7 @@ export default function App() {
       const usedToday = Number(created.analyses_today || 0);
       const cleanTg = (created.telegram || '')
         .replace(/\s*\([^)]*@[^)]*\)\s*$/, '')
+        .replace(/@+/g, '')
         .trim();
       setUserProfile({
         phone: created.phone,
@@ -1983,7 +1988,7 @@ export default function App() {
                   <input
                     type="text"
                     value={googleTelegramInput}
-                    onChange={(e) => setGoogleTelegramInput(e.target.value)}
+                    onChange={(e) => setGoogleTelegramInput(e.target.value.replace(/@+/g, ''))}
                     className="w-full bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 py-3 text-sm text-white focus:outline-none focus:border-amber-500 transition-colors"
                     placeholder="username (masalan: trader_uz)"
                   />

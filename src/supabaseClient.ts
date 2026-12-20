@@ -31,6 +31,7 @@ export interface AppUser {
   phone: string;
   password?: string;
   name: string;
+  email?: string | null;
   telegram?: string | null;
   is_vip: boolean;
   vip_until: string | null;
@@ -562,6 +563,7 @@ export async function fetchUsers(): Promise<{ users: AppUser[]; serverConnected:
           id: row.id,
           phone: normalizePhone(row.phone || ''),
           name: row.name || 'Trader',
+          email: row.email || '',
           telegram: row.telegram || '',
           is_vip: Boolean(row.is_vip),
           vip_until: row.vip_until || null,
@@ -1206,21 +1208,31 @@ export async function findUserByGoogleEmail(
   email: string
 ): Promise<{ user: AppUser | null; blocked?: boolean; serverConnected: boolean }> {
   const cleanEmail = email.trim().toLowerCase();
+  const safeEmail = cleanEmail.replace(/[,()]/g, '');
   if (!cleanEmail) return { user: null, serverConnected: false };
 
   let serverConnected = false;
   if (supabase) {
     try {
-      const { data, error } = await supabase
+      let queryRes = await supabase
         .from('forex_users')
         .select('*')
-        .or(`phone.eq.${cleanEmail},telegram.ilike.%${cleanEmail}%`)
+        .or(`email.eq.${safeEmail},phone.eq.${safeEmail},telegram.ilike.%${safeEmail}%`)
         .limit(1);
 
-      if (!error) {
+      // Fallback if forex_users does not have an email column
+      if (queryRes.error) {
+        queryRes = await supabase
+          .from('forex_users')
+          .select('*')
+          .or(`phone.eq.${safeEmail},telegram.ilike.%${safeEmail}%`)
+          .limit(1);
+      }
+
+      if (!queryRes.error) {
         serverConnected = true;
-        if (data && data.length > 0) {
-          const found = data[0] as AppUser;
+        if (queryRes.data && queryRes.data.length > 0) {
+          const found = queryRes.data[0] as AppUser;
           if (found.is_blocked && !found.is_admin) {
             return { user: null, blocked: true, serverConnected: true };
           }
@@ -1235,7 +1247,7 @@ export async function findUserByGoogleEmail(
           };
         }
 
-        // Check mapped phone if user registered with phone + separate telegram handle
+        // Check mapped phone if user linked with phone + separate telegram username
         const mappedPhone = getGooglePhoneMap()[cleanEmail];
         if (mappedPhone) {
           const { data: phoneRows, error: phoneErr } = await supabase
@@ -1270,9 +1282,15 @@ export async function findUserByGoogleEmail(
   const localUsers = getLocalUsers();
   const mappedPhone = getGooglePhoneMap()[cleanEmail];
   const localMatch = localUsers.find((u) => {
+    const em = String(u.email || '').trim().toLowerCase();
     const p = String(u.phone || '').trim().toLowerCase();
     const tg = String(u.telegram || '').trim().toLowerCase();
-    return p === cleanEmail || tg.includes(cleanEmail) || (mappedPhone && p === mappedPhone.toLowerCase());
+    return (
+      em === cleanEmail ||
+      p === cleanEmail ||
+      tg.includes(cleanEmail) ||
+      (mappedPhone && p === mappedPhone.toLowerCase())
+    );
   });
   if (localMatch) {
     return {
@@ -1293,6 +1311,7 @@ export async function registerGoogleUser(params: {
   telegram: string;
 }): Promise<{ ok: boolean; user?: AppUser; error?: string; serverConnected: boolean }> {
   const cleanEmail = params.email.trim().toLowerCase();
+  const safeEmail = cleanEmail.replace(/[,()]/g, '');
   const cleanName = params.name.trim() || cleanEmail.split('@')[0] || 'Trader';
   const digits = normalizePhoneDigits(params.phone);
   if (digits.length < 9 || digits === '998') {
@@ -1300,9 +1319,8 @@ export async function registerGoogleUser(params: {
   }
   const storedPhone = normalizePhone(params.phone);
 
-  const rawTg = params.telegram.trim();
-  const cleanTgHandle = rawTg ? (rawTg.startsWith('@') ? rawTg : `@${rawTg}`) : '';
-  const storedTelegram = cleanTgHandle ? `${cleanTgHandle} (${cleanEmail})` : cleanEmail;
+  // Strip @ automatically and save only username
+  const cleanTgUsername = params.telegram.trim().replace(/@+/g, '').trim();
 
   let serverConnected = false;
   if (supabase) {
@@ -1318,60 +1336,105 @@ export async function registerGoogleUser(params: {
         serverConnected = true;
         if (existing && existing.length > 0) {
           const existingUser = existing[0] as AppUser;
-          if (existingUser.password === 'google') {
-            saveGooglePhoneMap(cleanEmail, existingUser.phone);
+          if (existingUser.is_blocked && !existingUser.is_admin) {
             return {
-              ok: true,
-              user: {
-                ...existingUser,
-                is_vip: Boolean(existingUser.is_admin) || isEffectiveVip(existingUser),
-              },
+              ok: false,
+              error: 'Akkauntingiz bloklangan',
               serverConnected: true,
             };
           }
-          return {
-            ok: false,
-            error: "Bu raqam allaqachon ro'yxatdan o'tgan",
-            serverConnected: true,
+
+          // Link Google email to the existing profile; keep role, VIP, balance/analyses, password unchanged
+          const nextTelegram = cleanTgUsername || existingUser.telegram || null;
+          const extendedUpdate: Record<string, any> = {
+            email: cleanEmail,
+            ...(cleanTgUsername ? { telegram: cleanTgUsername } : {}),
           };
+
+          const updateByTarget = (payload: Record<string, any>) =>
+            existingUser.id !== undefined && existingUser.id !== null
+              ? supabase!.from('forex_users').update(payload).eq('id', existingUser.id).select('*').limit(1)
+              : supabase!.from('forex_users').update(payload).eq('phone', existingUser.phone).select('*').limit(1);
+
+          let updateRes = await updateByTarget(extendedUpdate);
+          if (updateRes.error && cleanTgUsername) {
+            // Fallback if email column does not exist in forex_users
+            updateRes = await updateByTarget({ telegram: cleanTgUsername });
+          }
+
+          const updatedRow =
+            !updateRes.error && updateRes.data && updateRes.data.length > 0
+              ? (updateRes.data[0] as AppUser)
+              : existingUser;
+
+          const linkedUser: AppUser = {
+            ...existingUser,
+            ...updatedRow,
+            email: (updatedRow.email as string) || cleanEmail,
+            telegram: cleanTgUsername || updatedRow.telegram || nextTelegram,
+            is_admin: Boolean(existingUser.is_admin),
+            is_vip: Boolean(existingUser.is_admin) || isEffectiveVip(existingUser),
+            vip_until: existingUser.vip_until ?? null,
+            analyses_today: Number(existingUser.analyses_today || 0),
+            password: existingUser.password,
+            razgon_alert: Boolean(existingUser.razgon_alert),
+          };
+
+          saveGooglePhoneMap(cleanEmail, linkedUser.phone);
+          const local = getLocalUsers().filter(
+            (u) => normalizePhoneDigits(u.phone) !== normalizePhoneDigits(linkedUser.phone)
+          );
+          saveLocalUsers([linkedUser, ...local]);
+          return { ok: true, user: linkedUser, serverConnected: true };
         }
       }
 
       // If an earlier Google record exists without a phone (e.g. phone === cleanEmail), update it
-      const { data: existingByEmail } = await supabase
+      let emailLookup = await supabase
         .from('forex_users')
         .select('*')
-        .or(`phone.eq.${cleanEmail},telegram.ilike.%${cleanEmail}%`)
+        .or(`email.eq.${safeEmail},phone.eq.${safeEmail},telegram.ilike.%${safeEmail}%`)
         .limit(1);
 
+      if (emailLookup.error) {
+        emailLookup = await supabase
+          .from('forex_users')
+          .select('*')
+          .or(`phone.eq.${safeEmail},telegram.ilike.%${safeEmail}%`)
+          .limit(1);
+      }
+
+      const existingByEmail = emailLookup.data;
       if (existingByEmail && existingByEmail.length > 0 && !hasSavedPhone(existingByEmail[0].phone)) {
         const targetRow = existingByEmail[0] as AppUser;
-        const updateQuery = targetRow.id
-          ? supabase
-              .from('forex_users')
-              .update({
-                phone: storedPhone,
-                name: cleanName,
-                telegram: storedTelegram,
-              })
-              .eq('id', targetRow.id)
-          : supabase
-              .from('forex_users')
-              .update({
-                phone: storedPhone,
-                name: cleanName,
-                telegram: storedTelegram,
-              })
-              .eq('phone', targetRow.phone);
+        const updateTarget = (payload: Record<string, any>) =>
+          targetRow.id !== undefined && targetRow.id !== null
+            ? supabase!.from('forex_users').update(payload).eq('id', targetRow.id).select('*').limit(1)
+            : supabase!.from('forex_users').update(payload).eq('phone', targetRow.phone).select('*').limit(1);
 
-        const { data: updatedRows, error: updateErr } = await updateQuery.select('*').limit(1);
-        if (!updateErr) {
+        let updateRes = await updateTarget({
+          phone: storedPhone,
+          name: cleanName,
+          email: cleanEmail,
+          telegram: cleanTgUsername || null,
+        });
+
+        if (updateRes.error) {
+          updateRes = await updateTarget({
+            phone: storedPhone,
+            name: cleanName,
+            telegram: cleanTgUsername || null,
+          });
+        }
+
+        if (!updateRes.error) {
           serverConnected = true;
-          const updatedUser: AppUser = (updatedRows && updatedRows[0]) || {
+          const updatedUser: AppUser = (updateRes.data && updateRes.data[0]) || {
             ...targetRow,
             phone: storedPhone,
             name: cleanName,
-            telegram: storedTelegram,
+            email: cleanEmail,
+            telegram: cleanTgUsername || null,
           };
           saveGooglePhoneMap(cleanEmail, updatedUser.phone);
           const local = getLocalUsers().filter(
@@ -1382,11 +1445,11 @@ export async function registerGoogleUser(params: {
         }
       }
 
-      const newRow = {
+      const newRowBase = {
         phone: storedPhone,
         password: 'google',
         name: cleanName,
-        telegram: storedTelegram,
+        telegram: cleanTgUsername || null,
         is_vip: false,
         vip_until: null,
         is_admin: false,
@@ -1395,28 +1458,31 @@ export async function registerGoogleUser(params: {
         razgon_alert: false,
       };
 
-      const { data: inserted, error: insertErr } = await supabase
+      let insertRes = await supabase
         .from('forex_users')
-        .insert([newRow])
+        .insert([{ ...newRowBase, email: cleanEmail }])
         .select('*')
         .limit(1);
 
-      if (!insertErr) {
+      if (insertRes.error && insertRes.error.code !== '23505' && !/duplicate|unique/i.test(insertRes.error.message)) {
+        insertRes = await supabase
+          .from('forex_users')
+          .insert([newRowBase])
+          .select('*')
+          .limit(1);
+      }
+
+      if (!insertRes.error) {
         serverConnected = true;
-        const created: AppUser = (inserted && inserted[0]) || {
-          ...newRow,
+        const created: AppUser = (insertRes.data && insertRes.data[0]) || {
+          ...newRowBase,
+          email: cleanEmail,
           created_at: new Date().toISOString(),
         };
         saveGooglePhoneMap(cleanEmail, created.phone);
         const local = getLocalUsers().filter((u) => u.phone !== created.phone);
         saveLocalUsers([created, ...local]);
         return { ok: true, user: created, serverConnected: true };
-      } else if (insertErr.code === '23505' || /duplicate|unique/i.test(insertErr.message)) {
-        return {
-          ok: false,
-          error: "Bu raqam allaqachon ro'yxatdan o'tgan",
-          serverConnected: true,
-        };
       }
     } catch {
       serverConnected = false;
@@ -1425,12 +1491,29 @@ export async function registerGoogleUser(params: {
 
   // Fallback to localStorage if offline
   const localUsers = getLocalUsers();
+  const existingLocal = localUsers.find((u) => normalizePhoneDigits(u.phone) === digits);
+  if (existingLocal) {
+    const linkedLocal: AppUser = {
+      ...existingLocal,
+      email: cleanEmail,
+      telegram: cleanTgUsername || existingLocal.telegram || null,
+      is_vip: Boolean(existingLocal.is_admin) || isEffectiveVip(existingLocal),
+    };
+    saveGooglePhoneMap(cleanEmail, linkedLocal.phone);
+    saveLocalUsers([
+      linkedLocal,
+      ...localUsers.filter((u) => normalizePhoneDigits(u.phone) !== digits && u.phone !== cleanEmail),
+    ]);
+    return { ok: true, user: linkedLocal, serverConnected };
+  }
+
   const newLocalUser: AppUser = {
     id: Date.now(),
     phone: storedPhone,
     password: 'google',
     name: cleanName,
-    telegram: storedTelegram,
+    email: cleanEmail,
+    telegram: cleanTgUsername || null,
     is_vip: false,
     vip_until: null,
     is_admin: false,
