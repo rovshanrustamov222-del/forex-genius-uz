@@ -6,7 +6,6 @@ import {
   ShieldAlert,
   Save,
   CheckCircle2,
-  AlertTriangle,
   RefreshCw,
   Rocket,
   X,
@@ -17,6 +16,8 @@ import {
   RazgonAlertSettings,
   saveRazgonAlertSettings,
 } from './supabaseClient';
+import { LiveRazgonStatus } from './marketData';
+import { LiveRazgonStatusCard } from './RazgonCard';
 
 export interface ActiveEarlyWarning {
   id: number;
@@ -74,6 +75,8 @@ interface RazgonEarlyWarningProps {
   lastScanTime: string;
   lastScanNote: string;
   onManualScan: () => void;
+  liveRazgonStatus?: LiveRazgonStatus;
+  lastUpdateTime?: string;
 }
 
 const AVAILABLE_PAIRS = ['XAUUSD', 'BTCUSD', 'EURUSD', 'GBPUSD'];
@@ -94,6 +97,8 @@ export default function RazgonEarlyWarning({
   lastScanTime,
   lastScanNote,
   onManualScan,
+  liveRazgonStatus,
+  lastUpdateTime,
 }: RazgonEarlyWarningProps) {
   const [draft, setDraft] = useState<RazgonAlertSettings>(settings);
   const [saving, setSaving] = useState(false);
@@ -145,7 +150,7 @@ export default function RazgonEarlyWarning({
             <Rocket className="w-4 h-4 text-orange-400" /> 🚀 Razgon Ogohlantirish
           </h3>
           <p className="text-[11px] text-zinc-400 mt-0.5">
-            Har 60 soniyada M1 va M5 shamlarini avtomatik kuzatib, razgon boshlanishidan oldin ogohlantiradi.
+            Jonli narx va 5 daqiqalik tiklar bo'yicha razgon holatini kuzatadi. Telegram xabarlari server (razgon-alert) orqali yuboriladi.
           </p>
         </div>
 
@@ -161,6 +166,11 @@ export default function RazgonEarlyWarning({
           {draft.enabled ? 'ON' : 'OFF'}
         </button>
       </div>
+
+      {/* Live XAUUSD Razgon Status Card */}
+      {liveRazgonStatus && (
+        <LiveRazgonStatusCard status={liveRazgonStatus} lastUpdateTime={lastUpdateTime} />
+      )}
 
       {/* Main ON/OFF label toggle button */}
       <button
@@ -196,8 +206,8 @@ export default function RazgonEarlyWarning({
         ></span>
         <span>
           {serverConnected
-            ? 'Server kuzatuvi: ulangan ● ilova yopiq bo\'lsa ham Telegramga xabar keladi'
-            : 'Server kuzatuvi: ulanmagan - hozir faqat ilova ochiq bo\'lganda ogohlantiradi'}
+            ? 'Server kuzatuvi: ulangan ● razgon-alert Telegram xabarlarini yuboradi'
+            : 'Server kuzatuvi: ulanmagan - hozir faqat ilova ichida jonli holat ko\'rsatiladi'}
         </span>
       </div>
 

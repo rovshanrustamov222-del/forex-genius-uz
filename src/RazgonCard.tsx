@@ -1,13 +1,15 @@
 import React from 'react';
-import { Rocket, Copy, Check, Share2, AlertTriangle, ArrowRight, Clock, Target, ShieldAlert } from 'lucide-react';
+import { Rocket, Copy, Check, Share2, ArrowRight, Clock, Target, ShieldAlert, RefreshCw } from 'lucide-react';
+import { LiveRazgonStatus } from './marketData';
 
 export interface RazgonSignalData {
   id?: number | string;
   pair: string;
   razgonStatus: 'RAZGON TAYYOR' | 'RAZGON YAQIN' | "RAZGON YO'Q" | string;
-  direction: 'BUY' | 'SELL' | 'KUTISH' | string;
+  direction: 'BUY' | 'SELL' | 'KUTISH' | 'Kutilmoqda' | string;
   currentPrice?: string;
   livePrice?: string;
+  move5m?: string;
   triggerPrice: string;
   entry: string;
   stopLoss?: string;
@@ -33,6 +35,126 @@ export interface RazgonSignalData {
   candleCounts?: { M5?: number; M15?: number; H1?: number };
 }
 
+export function LiveRazgonStatusCard({
+  status,
+  lastUpdateTime,
+}: {
+  status: LiveRazgonStatus;
+  lastUpdateTime?: string;
+}) {
+  if (!status.loaded) {
+    return (
+      <div className="bg-gradient-to-br from-zinc-950 via-zinc-900/95 to-purple-950/20 border border-amber-500/35 rounded-3xl p-5 space-y-3 shadow-xl">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Rocket className="w-4 h-4 text-amber-400" />
+            <span className="text-xs font-black text-amber-400 uppercase tracking-wider">
+              {status.pair} Jonli Razgon Holati
+            </span>
+          </div>
+          <span className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-300 flex items-center gap-1.5">
+            <RefreshCw className="w-3 h-3 animate-spin text-amber-400" />
+            Narx yuklanmoqda
+          </span>
+        </div>
+        <div className="bg-zinc-950 border border-zinc-800 rounded-2xl p-4 text-center text-xs font-bold text-zinc-400">
+          Narx yuklanmoqda... Signal jonli narx kelgandan keyin hisoblanadi.
+        </div>
+      </div>
+    );
+  }
+
+  const isBuy = status.direction === 'BUY';
+  const isSell = status.direction === 'SELL';
+  const isWaiting = status.direction === 'Kutilmoqda';
+
+  const dirBadgeCls = isBuy
+    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50'
+    : isSell
+    ? 'bg-red-500/20 text-red-300 border-red-400/50'
+    : 'bg-amber-500/15 text-amber-300 border-amber-500/40';
+
+  const borderCls = isBuy
+    ? 'border-emerald-500/45 shadow-emerald-500/10'
+    : isSell
+    ? 'border-red-500/45 shadow-red-500/10'
+    : 'border-amber-500/35 shadow-black/40';
+
+  return (
+    <div
+      className={`bg-gradient-to-br from-zinc-950 via-zinc-900/95 to-purple-950/20 border ${borderCls} rounded-3xl p-5 space-y-4 shadow-2xl`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <Rocket className="w-4 h-4 text-orange-400" />
+            <span className="text-sm font-black text-white">{status.pair} RAZGON HOLATI</span>
+            {status.source && status.source !== '---' && (
+              <span className="text-[10px] text-zinc-400 font-mono">• {status.source}</span>
+            )}
+          </div>
+          <div className="text-[10px] text-zinc-400 font-mono mt-1">
+            Jonli tiklar (5 daq): {status.tickCount5m} ta
+            {lastUpdateTime ? ` • ${lastUpdateTime}` : ''}
+          </div>
+        </div>
+
+        <span className={`text-xs font-black px-3 py-1.5 rounded-xl border ${dirBadgeCls}`}>
+          {status.direction}
+        </span>
+      </div>
+
+      {/* Live Price & 5m Move */}
+      <div className="grid grid-cols-2 gap-2.5 text-xs font-mono">
+        <div className="bg-zinc-950 border border-amber-500/30 rounded-2xl p-3">
+          <span className="text-[10px] text-zinc-400 block font-sans">Joriy {status.pair} narxi</span>
+          <span className="text-base font-black text-amber-300">{status.currentPrice}</span>
+        </div>
+        <div className="bg-zinc-950 border border-zinc-800 rounded-2xl p-3">
+          <span className="text-[10px] text-zinc-400 block font-sans">5 daqiqalik harakat</span>
+          <span
+            className={`text-base font-black ${
+              isBuy
+                ? 'text-emerald-400'
+                : isSell
+                ? 'text-red-400'
+                : 'text-zinc-200'
+            }`}
+          >
+            {status.move5mFormatted}
+          </span>
+        </div>
+      </div>
+
+      {/* Trigger, SL, TP, Ishonch */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono">
+        <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-2.5">
+          <span className="text-[10px] text-zinc-500 block font-sans">Trigger</span>
+          <span className="text-amber-300 font-bold">{isWaiting ? '---' : status.triggerPrice}</span>
+        </div>
+        <div className="bg-zinc-950 border border-red-500/30 rounded-xl p-2.5">
+          <span className="text-[10px] text-red-400/80 block font-sans">SL</span>
+          <span className="text-red-400 font-bold">{isWaiting ? '---' : status.stopLoss}</span>
+        </div>
+        <div className="bg-zinc-950 border border-emerald-500/30 rounded-xl p-2.5">
+          <span className="text-[10px] text-emerald-400/80 block font-sans">TP</span>
+          <span className="text-emerald-400 font-bold">{isWaiting ? '---' : status.takeProfit}</span>
+        </div>
+        <div className="bg-zinc-950 border border-purple-500/30 rounded-xl p-2.5">
+          <span className="text-[10px] text-purple-300/80 block font-sans">Ishonch</span>
+          <span className="text-purple-300 font-black">{status.confidence}%</span>
+        </div>
+      </div>
+
+      {isWaiting && (
+        <div className="bg-zinc-950/90 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-[11px] text-zinc-400">
+          Kutilmoqda: 5 daqiqalik harakat ±{status.threshold.toFixed(status.pair === 'XAUUSD' ? 2 : 4)} ga yetganda BUY/SELL signali ochiladi.
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface RazgonCardProps {
   data: RazgonSignalData;
   copied?: boolean;
@@ -44,7 +166,7 @@ export default function RazgonCard({ data, copied, onCopy }: RazgonCardProps) {
   const isReady = statusUpper.includes('TAYYOR');
   const isNear = statusUpper.includes('YAQIN');
 
-  const dirUpper = String(data.direction || 'KUTISH').toUpperCase();
+  const dirUpper = String(data.direction || 'Kutilmoqda').toUpperCase();
   const isBuy = dirUpper.includes('BUY');
   const isSell = dirUpper.includes('SELL');
 
@@ -54,7 +176,7 @@ export default function RazgonCard({ data, copied, onCopy }: RazgonCardProps) {
   const tp1 = data.takeProfit1 || data.tp1 || '---';
   const tp2 = data.takeProfit2 || data.tp2 || '---';
   const tp3 = data.takeProfit3 || data.tp3 || '---';
-  const bigTarget = data.bigTarget || tp3 || '---';
+  const bigTarget = data.bigTarget || tp1 || '---';
   const prob = typeof data.probability === 'number' ? data.probability : 0;
 
   const statusBadgeCls = isReady
@@ -67,7 +189,7 @@ export default function RazgonCard({ data, copied, onCopy }: RazgonCardProps) {
     ? '🚀 RAZGON TAYYOR'
     : isNear
     ? '⏳ RAZGON YAQIN'
-    : "❌ RAZGON YO'Q";
+    : '⏳ Kutilmoqda';
 
   const borderCls = isReady
     ? 'border-emerald-500/50 shadow-emerald-500/15'
@@ -85,18 +207,18 @@ export default function RazgonCard({ data, copied, onCopy }: RazgonCardProps) {
     ? `${trigger} dan yuqorida`
     : isSell
     ? `${trigger} dan pastda`
-    : `${trigger} atrofida`;
+    : 'Kutilmoqda';
 
   // Progress bar fill % with rocket icon
   const progressPct = isReady
-    ? Math.max(68, Math.min(92, prob || 78))
+    ? Math.max(68, Math.min(95, prob || 75))
     : isNear
-    ? Math.max(38, Math.min(62, prob || 50))
-    : Math.max(10, Math.min(25, prob || 15));
+    ? Math.max(38, Math.min(62, prob || 48))
+    : Math.max(5, Math.min(30, prob || 10));
 
   const reasons = Array.isArray(data.razgonSabablari) ? data.razgonSabablari.filter(Boolean) : [];
 
-  const copyText = `${statusLabel}\n${data.pair} ${dirUpper} (Ehtimollik: ${prob}%)\nRazgon boshlanishi: ${triggerPhrase}\nEntry: ${data.entry} | SL: ${sl}\nTP1: ${tp1} | TP2: ${tp2} | TP3: ${tp3}\nKatta maqsad: ${bigTarget}\nMasofa: ${data.distancePoints || '---'} (${data.distancePercent || '---'})\nVaqt: ${data.estimatedTime || '---'}\nSabab: ${data.reason}`;
+  const copyText = `${statusLabel}\n${data.pair} ${data.direction} (Ishonch: ${prob}%)\nJonli narx: ${currPrice}${data.move5m ? ` | 5 daq harakat: ${data.move5m}` : ''}\nTrigger: ${trigger}\nSL: ${sl} | TP: ${tp1}\nSabab: ${data.reason}`;
 
   return (
     <div
@@ -108,7 +230,7 @@ export default function RazgonCard({ data, copied, onCopy }: RazgonCardProps) {
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-base font-black text-white tracking-wide">{data.pair}</span>
             <span className={`text-[10px] px-2.5 py-0.5 rounded-lg border font-black ${dirBadgeCls}`}>
-              {dirUpper}
+              {data.direction || 'Kutilmoqda'}
             </span>
             <span className="text-[10px] px-2 py-0.5 rounded-lg bg-gradient-to-r from-amber-500/20 to-red-500/20 text-amber-300 border border-amber-500/40 font-black">
               🚀 RAZGON
@@ -116,10 +238,8 @@ export default function RazgonCard({ data, copied, onCopy }: RazgonCardProps) {
           </div>
           <div className="text-[10px] text-zinc-400 font-mono">
             Jonli narx: <span className="text-amber-300 font-bold">{currPrice}</span>
+            {data.move5m ? ` • 5 daq: ${data.move5m}` : ''}
             {data.sourceTime || data.time ? ` • ${data.sourceTime || data.time}` : ''}
-            {data.candleCounts && (data.candleCounts.M5 || data.candleCounts.M15 || data.candleCounts.H1)
-              ? ` • M5:${data.candleCounts.M5 || 0} M15:${data.candleCounts.M15 || 0} H1:${data.candleCounts.H1 || 0}`
-              : ''}
           </div>
         </div>
 
@@ -146,7 +266,7 @@ export default function RazgonCard({ data, copied, onCopy }: RazgonCardProps) {
             isReady ? 'text-emerald-300' : isNear ? 'text-amber-300' : 'text-zinc-200'
           }`}
         >
-          Razgon boshlanishi: {triggerPhrase}
+          {isBuy || isSell ? `Razgon boshlanishi: ${triggerPhrase}` : 'Kutilmoqda'}
         </div>
       </div>
 
@@ -156,7 +276,7 @@ export default function RazgonCard({ data, copied, onCopy }: RazgonCardProps) {
           <span className="uppercase tracking-wider text-amber-400 flex items-center gap-1">
             <Target className="w-3.5 h-3.5" /> Razgon Yo'l Xaritasi
           </span>
-          <span className="font-mono text-amber-300">Ehtimollik: {prob}%</span>
+          <span className="font-mono text-amber-300">Ishonch: {prob}%</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">

@@ -294,14 +294,14 @@ export default function DepozitRazgon({
     setRazgonRobotSignal(null);
 
     if (liveStatus !== 'success') {
-      setSignalNotice('Avval jonli narx yuklanishini kuting');
+      setSignalNotice('Narx yuklanmoqda');
       return;
     }
 
     const ticker = tickers.find((t) => t.symbol === pair);
     const livePrice = ticker?.price;
     if (typeof livePrice !== 'number' || !Number.isFinite(livePrice) || livePrice <= 0) {
-      setSignalNotice('Avval jonli narx yuklanishini kuting');
+      setSignalNotice('Narx yuklanmoqda');
       return;
     }
 

@@ -418,3 +418,176 @@ export async function fetchPublicCandles(
     buildingHistory: true,
   };
 }
+
+export interface LiveRazgonStatus {
+  loaded: boolean;
+  pair: string;
+  currentPrice: string;
+  numericPrice: number | null;
+  move5m: number | null;
+  move5mFormatted: string;
+  threshold: number;
+  direction: 'BUY' | 'SELL' | 'Kutilmoqda';
+  razgonStatus: 'RAZGON TAYYOR' | 'RAZGON YAQIN' | "RAZGON YO'Q";
+  triggerPrice: string;
+  entry: string;
+  stopLoss: string;
+  takeProfit: string;
+  confidence: number;
+  tickCount5m: number;
+  source: string;
+}
+
+export function formatLivePrice(pair: string, price: number): string {
+  const decimals = getDecimals(pair);
+  return price.toFixed(decimals);
+}
+
+function getRazgonOffsets(pair: string, price: number): {
+  moveThreshold: number;
+  triggerOffset: number;
+  slOffset: number;
+  tpOffset: number;
+} {
+  const sym = pair.toUpperCase();
+  if (sym === 'XAUUSD') {
+    return {
+      moveThreshold: 3.0,
+      triggerOffset: 0.3,
+      slOffset: 1.2,
+      tpOffset: 1.8,
+    };
+  }
+  if (sym === 'XAGUSD') {
+    return {
+      moveThreshold: 0.15,
+      triggerOffset: 0.03,
+      slOffset: 0.12,
+      tpOffset: 0.18,
+    };
+  }
+  if (['EURUSD', 'GBPUSD', 'AUDUSD'].includes(sym)) {
+    return {
+      moveThreshold: 0.001,
+      triggerOffset: 0.0003,
+      slOffset: 0.0012,
+      tpOffset: 0.0018,
+    };
+  }
+  if (sym === 'USDJPY') {
+    return {
+      moveThreshold: 0.1,
+      triggerOffset: 0.03,
+      slOffset: 0.12,
+      tpOffset: 0.18,
+    };
+  }
+  // Crypto (BTCUSD, ETHUSD) scaled proportionally to live price
+  return {
+    moveThreshold: Number((price * 0.001).toFixed(2)),
+    triggerOffset: Number((price * 0.0001).toFixed(2)),
+    slOffset: Number((price * 0.0004).toFixed(2)),
+    tpOffset: Number((price * 0.0006).toFixed(2)),
+  };
+}
+
+export function computeLiveRazgonStatus(
+  rawPair: string,
+  tickers: TickerItem[],
+  priceHistory: Record<string, PriceTick[]>,
+  nowTs = Date.now()
+): LiveRazgonStatus {
+  const pair = String(rawPair || 'XAUUSD').toUpperCase();
+  const ticker = Array.isArray(tickers) ? tickers.find((t) => t.symbol === pair) : undefined;
+  const price = ticker?.price;
+
+  if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
+    return {
+      loaded: false,
+      pair,
+      currentPrice: 'Narx yuklanmoqda',
+      numericPrice: null,
+      move5m: null,
+      move5mFormatted: '---',
+      threshold: pair === 'XAUUSD' ? 3 : 0,
+      direction: 'Kutilmoqda',
+      razgonStatus: "RAZGON YO'Q",
+      triggerPrice: '---',
+      entry: '---',
+      stopLoss: '---',
+      takeProfit: '---',
+      confidence: 0,
+      tickCount5m: 0,
+      source: ticker?.source || '---',
+    };
+  }
+
+  const decimals = getDecimals(pair);
+  const { moveThreshold, triggerOffset, slOffset, tpOffset } = getRazgonOffsets(pair, price);
+
+  const ticks = Array.isArray(priceHistory?.[pair]) ? priceHistory[pair] : [];
+  const fiveMinAgo = nowTs - 5 * 60 * 1000;
+  const recent5mTicks = ticks.filter(
+    (t) =>
+      typeof t?.price === 'number' &&
+      Number.isFinite(t.price) &&
+      t.price > 0 &&
+      typeof t.ts === 'number' &&
+      t.ts >= fiveMinAgo
+  );
+
+  const oldestPrice = recent5mTicks.length > 0 ? recent5mTicks[0].price : price;
+  const move5m = Number((price - oldestPrice).toFixed(decimals));
+  const absMove = Math.abs(move5m);
+
+  let direction: 'BUY' | 'SELL' | 'Kutilmoqda' = 'Kutilmoqda';
+  if (move5m >= moveThreshold) {
+    direction = 'BUY';
+  } else if (move5m <= -moveThreshold) {
+    direction = 'SELL';
+  }
+
+  let razgonStatus: 'RAZGON TAYYOR' | 'RAZGON YAQIN' | "RAZGON YO'Q" = "RAZGON YO'Q";
+  if (direction === 'BUY' || direction === 'SELL') {
+    razgonStatus = 'RAZGON TAYYOR';
+  } else if (absMove >= moveThreshold * 0.6) {
+    razgonStatus = 'RAZGON YAQIN';
+  }
+
+  let triggerPrice = '---';
+  let stopLoss = '---';
+  let takeProfit = '---';
+  let confidence = Math.min(65, Math.round((absMove / Math.max(moveThreshold, 0.0001)) * 60));
+
+  if (direction === 'BUY') {
+    triggerPrice = (price + triggerOffset).toFixed(decimals);
+    stopLoss = (price - slOffset).toFixed(decimals);
+    takeProfit = (price + tpOffset).toFixed(decimals);
+    confidence = Math.min(95, Math.round(70 + ((absMove - moveThreshold) / Math.max(moveThreshold, 0.0001)) * 20));
+  } else if (direction === 'SELL') {
+    triggerPrice = (price - triggerOffset).toFixed(decimals);
+    stopLoss = (price + slOffset).toFixed(decimals);
+    takeProfit = (price - tpOffset).toFixed(decimals);
+    confidence = Math.min(95, Math.round(70 + ((absMove - moveThreshold) / Math.max(moveThreshold, 0.0001)) * 20));
+  }
+
+  return {
+    loaded: true,
+    pair,
+    currentPrice: price.toFixed(decimals),
+    numericPrice: price,
+    move5m,
+    move5mFormatted: `${move5m >= 0 ? '+' : ''}${move5m.toFixed(decimals)}`,
+    threshold: moveThreshold,
+    direction,
+    razgonStatus,
+    triggerPrice,
+    entry: price.toFixed(decimals),
+    stopLoss,
+    takeProfit,
+    confidence,
+    tickCount5m: recent5mTicks.length,
+    source: ticker?.source || '---',
+  };
+}
+

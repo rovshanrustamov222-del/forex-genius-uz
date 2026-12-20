@@ -94,7 +94,7 @@ async function startServer() {
   // API endpoint for REAL AI Forex Chart Analysis with Gemini Vision (No fake fallbacks)
   app.post('/api/analyze-chart', async (req, res) => {
     try {
-      const { image, strategy } = req.body;
+      const { image, strategy, pair, livePrice, livePrices } = req.body;
       
       if (!image) {
         return res.status(400).json({ success: false, error: 'Avval grafik skrinshotini yuklang' });
@@ -111,8 +111,19 @@ async function startServer() {
       }
 
       const selectedStrategy = strategy || 'SMC / ICT';
+      const requestedPair = pair ? String(pair).toUpperCase() : '';
+      const numericLive = Number(String(livePrice ?? '').replace(/[^0-9.-]/g, ''));
+      const liveReferenceText =
+        livePrices && typeof livePrices === 'object'
+          ? Object.entries(livePrices)
+              .filter(([, v]) => Number.isFinite(Number(v)) && Number(v) > 0)
+              .map(([k, v]) => `${k}: ${v}`)
+              .join(', ')
+          : Number.isFinite(numericLive) && numericLive > 0
+          ? `${requestedPair || 'Asset'}: ${numericLive}`
+          : '';
 
-      const prompt = `Look at this trading chart screenshot carefully. First READ from the image: pair name at top left, timeframe, and current price from the right price scale and from SELL/BUY buttons at bottom. Example current price can be 3647.33. Your Entry price MUST be very close to the current price you read from image, maximum difference 0.3%. NEVER use old prices like 2650 if chart shows 3647. Analyze candlesticks, trend, moving average lines, support and resistance visible in image. Use selected strategy "${selectedStrategy}". Give signal BUY, SELL or KUTISH. Calculate Stop Loss and Take Profit 1,2,3 from real price levels visible on right scale. Prices must have 2 decimal places, not round numbers like 2650.00. Write reason in Uzbek mentioning real prices from chart. Return ONLY JSON: {pair, timeframe, currentPrice, signal, confidence, entry, stopLoss, takeProfit1, takeProfit2, takeProfit3, riskReward, strategy, strategyElements, reason}`;
+      const prompt = `Look at this trading chart screenshot carefully. First READ from the image: pair name at top left, timeframe, and current price from the right price scale and from SELL/BUY buttons at bottom.${liveReferenceText ? ` Current live market prices reference: [${liveReferenceText}].` : ''} Your Entry price MUST be anchored to the real current live price visible on the chart/live reference (maximum difference 0.5%). NEVER invent or use outdated/unrelated prices. Analyze candlesticks, trend, moving average lines, support and resistance visible in image. Use selected strategy "${selectedStrategy}". Give signal BUY, SELL or KUTISH. Calculate Stop Loss and Take Profit 1,2,3 from real price levels visible on right scale. Use 4 decimals for EURUSD/GBPUSD/AUDUSD and 2 decimals for XAUUSD/XAGUSD/USDJPY/BTCUSD/ETHUSD. Write reason in Uzbek mentioning real prices from chart. Return ONLY JSON: {pair, timeframe, currentPrice, signal, confidence, entry, stopLoss, takeProfit1, takeProfit2, takeProfit3, riskReward, strategy, strategyElements, reason}`;
 
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
@@ -150,13 +161,23 @@ async function startServer() {
         }
       }
 
-      // Validate entry vs currentPrice difference (max 1%)
-      const curr = parseFloat(String(analysisResult.currentPrice || '').replace(/[^0-9.]/g, ''));
-      const ent = parseFloat(String(analysisResult.entry || '').replace(/[^0-9.]/g, ''));
-      if (!isNaN(curr) && !isNaN(ent) && curr > 0) {
-        const diffPct = Math.abs(ent - curr) / curr;
-        if (diffPct > 0.01) {
-          analysisResult.entry = curr.toFixed(2);
+      const detectedPair = String(analysisResult.pair || requestedPair || '').toUpperCase().replace(/[^A-Z]/g, '');
+      const decimals = ['EURUSD', 'GBPUSD', 'AUDUSD'].includes(detectedPair) ? 4 : 2;
+      const mappedLive =
+        livePrices && typeof livePrices === 'object' && detectedPair && Number.isFinite(Number(livePrices[detectedPair]))
+          ? Number(livePrices[detectedPair])
+          : Number.isFinite(numericLive) && numericLive > 0
+          ? numericLive
+          : NaN;
+
+      // Validate currentPrice & entry against live price (or chart price if no live map match)
+      const currParsed = parseFloat(String(analysisResult.currentPrice || '').replace(/[^0-9.]/g, ''));
+      const anchorCurr = Number.isFinite(mappedLive) && mappedLive > 0 ? mappedLive : currParsed;
+      if (Number.isFinite(anchorCurr) && anchorCurr > 0) {
+        analysisResult.currentPrice = anchorCurr.toFixed(decimals);
+        const entParsed = parseFloat(String(analysisResult.entry || '').replace(/[^0-9.]/g, ''));
+        if (!Number.isFinite(entParsed) || Math.abs(entParsed - anchorCurr) / anchorCurr > 0.01) {
+          analysisResult.entry = anchorCurr.toFixed(decimals);
         }
       }
 
@@ -468,12 +489,29 @@ STRICT OUTPUT RULES:
       const probNum = parseInt(String(parsed?.probability ?? ''), 10);
       const safeProb = Number.isFinite(probNum) ? Math.min(99, Math.max(0, probNum)) : razgonStatus === 'RAZGON TAYYOR' ? 78 : razgonStatus === 'RAZGON YAQIN' ? 58 : 25;
 
-      const resolvedLivePrice =
+      const resolvedLiveNum =
         Number.isFinite(numericLive) && numericLive > 0
-          ? numericLive.toFixed(decimals)
-          : m5Data?.lastClose
-          ? m5Data.lastClose.toFixed(decimals)
-          : formatPrice(parsed?.entry);
+          ? numericLive
+          : m5Data?.lastClose && m5Data.lastClose > 0
+          ? m5Data.lastClose
+          : parseFloat(String(parsed?.entry ?? '').replace(/[^0-9.-]/g, ''));
+
+      if (!Number.isFinite(resolvedLiveNum) || resolvedLiveNum <= 0) {
+        return res.status(400).json({ success: false, error: 'Narx yuklanmoqda' });
+      }
+
+      const resolvedLivePrice = resolvedLiveNum.toFixed(decimals);
+      const isXau = cleanPair === 'XAUUSD';
+      const triggerOff = isXau ? 0.3 : resolvedLiveNum * 0.0001;
+      const slOff = isXau ? 1.2 : resolvedLiveNum * 0.0004;
+      const tpOff = isXau ? 1.8 : resolvedLiveNum * 0.0006;
+
+      const calcSide = direction === 'SELL' ? 'SELL' : 'BUY';
+      const computedTrigger = calcSide === 'BUY' ? resolvedLiveNum + triggerOff : resolvedLiveNum - triggerOff;
+      const computedSl = calcSide === 'BUY' ? resolvedLiveNum - slOff : resolvedLiveNum + slOff;
+      const computedTp1 = calcSide === 'BUY' ? resolvedLiveNum + tpOff : resolvedLiveNum - tpOff;
+      const computedTp2 = calcSide === 'BUY' ? resolvedLiveNum + tpOff * 1.5 : resolvedLiveNum - tpOff * 1.5;
+      const computedTp3 = calcSide === 'BUY' ? resolvedLiveNum + tpOff * 2 : resolvedLiveNum - tpOff * 2;
 
       const razgonResult = {
         pair: cleanPair,
@@ -481,18 +519,18 @@ STRICT OUTPUT RULES:
         razgonStatus,
         direction,
         currentPrice: resolvedLivePrice,
-        triggerPrice: formatPrice(parsed?.triggerPrice),
-        entry: formatPrice(parsed?.entry),
-        stopLoss: formatPrice(parsed?.stopLoss),
-        takeProfit1: formatPrice(parsed?.takeProfit1),
-        takeProfit2: formatPrice(parsed?.takeProfit2),
-        takeProfit3: formatPrice(parsed?.takeProfit3),
-        bigTarget: formatPrice(parsed?.bigTarget || parsed?.takeProfit3),
-        distancePoints: String(parsed?.distancePoints || '---').trim(),
-        distancePercent: String(parsed?.distancePercent || '---').trim(),
+        triggerPrice: direction === 'KUTISH' ? '---' : computedTrigger.toFixed(decimals),
+        entry: direction === 'KUTISH' ? '---' : resolvedLivePrice,
+        stopLoss: direction === 'KUTISH' ? '---' : computedSl.toFixed(decimals),
+        takeProfit1: direction === 'KUTISH' ? '---' : computedTp1.toFixed(decimals),
+        takeProfit2: direction === 'KUTISH' ? '---' : computedTp2.toFixed(decimals),
+        takeProfit3: direction === 'KUTISH' ? '---' : computedTp3.toFixed(decimals),
+        bigTarget: direction === 'KUTISH' ? '---' : computedTp3.toFixed(decimals),
+        distancePoints: String(parsed?.distancePoints || `${tpOff.toFixed(decimals)}`).trim(),
+        distancePercent: String(parsed?.distancePercent || `${((tpOff / resolvedLiveNum) * 100).toFixed(2)}%`).trim(),
         probability: safeProb,
-        estimatedTime: String(parsed?.estimatedTime || '---').trim(),
-        invalidation: String(parsed?.invalidation || '---').trim(),
+        estimatedTime: String(parsed?.estimatedTime || '5 daqiqa').trim(),
+        invalidation: direction === 'KUTISH' ? '---' : computedSl.toFixed(decimals),
         razgonSabablari: reasonsArr,
         reason: String(parsed?.reason || '').trim() || "Bozorda aniq razgon impulsi kuzatilmadi.",
         strategy: selectedStrategy,
@@ -747,6 +785,16 @@ STRICT RULES:
       const confidence = Number.isFinite(confNum) ? Math.min(98, Math.max(0, confNum)) : 60;
       const estMin = parseInt(String(parsed?.estimatedMinutes ?? warnMin), 10);
 
+      const isXau = cleanPair === 'XAUUSD';
+      const triggerOff = isXau ? 0.3 : numericLive * 0.0001;
+      const slOff = isXau ? 1.2 : numericLive * 0.0004;
+      const tpOff = isXau ? 1.8 : numericLive * 0.0006;
+      const computedTrigger = direction === 'BUY' ? numericLive + triggerOff : numericLive - triggerOff;
+      const computedSl = direction === 'BUY' ? numericLive - slOff : numericLive + slOff;
+      const computedTp1 = direction === 'BUY' ? numericLive + tpOff : numericLive - tpOff;
+      const computedTp2 = direction === 'BUY' ? numericLive + tpOff * 1.5 : numericLive - tpOff * 1.5;
+      const computedTp3 = direction === 'BUY' ? numericLive + tpOff * 2 : numericLive - tpOff * 2;
+
       const responsePayload = {
         success: true,
         checkedAi: true,
@@ -758,13 +806,13 @@ STRICT RULES:
           status,
           direction,
           currentPrice: numericLive.toFixed(decimals),
-          triggerPrice: fmt(parsed?.triggerPrice ?? signs.triggerEstimate),
-          entry: fmt(parsed?.entry ?? numericLive),
-          stopLoss: fmt(parsed?.stopLoss),
-          takeProfit1: fmt(parsed?.takeProfit1),
-          takeProfit2: fmt(parsed?.takeProfit2),
-          takeProfit3: fmt(parsed?.takeProfit3),
-          bigTarget: fmt(parsed?.bigTarget || parsed?.takeProfit3),
+          triggerPrice: computedTrigger.toFixed(decimals),
+          entry: numericLive.toFixed(decimals),
+          stopLoss: computedSl.toFixed(decimals),
+          takeProfit1: computedTp1.toFixed(decimals),
+          takeProfit2: computedTp2.toFixed(decimals),
+          takeProfit3: computedTp3.toFixed(decimals),
+          bigTarget: computedTp3.toFixed(decimals),
           confidence,
           estimatedMinutes: Number.isFinite(estMin) ? Math.max(0, estMin) : warnMin,
           reason: String(parsed?.reason || '').trim(),
@@ -857,7 +905,7 @@ STRICT OUTPUT RULES:
 4. NEVER use arbitrary fixed offsets like +9/-9 or +60/-90. Base SL and TP1/TP2/TP3 strictly on actual candle highs/lows, support/resistance, and ATR volatility.
 5. "confidence" must be an integer 45-92 based on confirmations count.
 6. "riskReward" must reflect the real ratio between Entry-SL and Entry-TP1/TP2 (e.g. "1:2.2").
-7. "strategyElements" MUST be an array of 3 to 5 concise Uzbek strings citing REAL candle prices and times (e.g. "Order Block 3648.20 (12-19 14:15)", "Liquidity sweep 3642.10", "BOS tasdiqlandi").
+7. "strategyElements" MUST be an array of 3 to 5 concise Uzbek strings citing REAL candle prices and times from the provided data (e.g. "Order Block <narx> (<vaqt>)", "Liquidity sweep <narx>", "BOS tasdiqlandi").
 8. "reason" MUST be written in Uzbek citing real candle prices, times, ATR, trend, last 5 candles direction, risk (${selectedRisk}), and lot (${selectedLot}).
 
 Return ONLY raw valid JSON (no markdown, no extra text):
@@ -934,6 +982,16 @@ Return ONLY raw valid JSON (no markdown, no extra text):
         Number.isFinite(entryNum) && Math.abs(entryNum - numericLive) / numericLive <= 0.02
           ? entryNum
           : numericLive;
+      const isOutOfRange = (v: number) => !Number.isFinite(v) || v <= 0 || Math.abs(v - safeEntry) / safeEntry > 0.25;
+      if (isOutOfRange(slNum) || isOutOfRange(tp1Num) || isOutOfRange(tp2Num) || isOutOfRange(tp3Num)) {
+        throw new Error('AI price levels out of live market range');
+      }
+      if (normalizedSignal === 'BUY' && !(slNum < safeEntry && tp1Num > safeEntry && tp2Num >= tp1Num && tp3Num >= tp2Num)) {
+        throw new Error('AI BUY levels misaligned with live price');
+      }
+      if (normalizedSignal === 'SELL' && !(slNum > safeEntry && tp1Num < safeEntry && tp2Num <= tp1Num && tp3Num <= tp2Num)) {
+        throw new Error('AI SELL levels misaligned with live price');
+      }
       const confNum = parseInt(String(analysisResult?.confidence ?? ''), 10);
       const safeConf = Number.isFinite(confNum) ? Math.min(99, Math.max(1, confNum)) : 65;
 
@@ -1028,19 +1086,6 @@ Return ONLY raw valid JSON (no markdown, no extra text):
           throw new Error('Invalid Gold API payload');
         } catch (err: any) {
           errors.push(`XAU Gold API: ${err?.message || err}`);
-          // Fallback: CoinGecko PAXG
-          try {
-            const data = await fetchJsonWithTimeout('https://api.coingecko.com/api/v3/simple/price?ids=pax-gold&vs_currencies=usd&include_24hr_change=true');
-            const p = parseFloat(String(data?.['pax-gold']?.usd));
-            if (Number.isFinite(p) && p > 0) {
-              xauPrice = Number(p.toFixed(2));
-              const c = parseFloat(String(data?.['pax-gold']?.usd_24h_change));
-              xauChange = Number.isFinite(c) ? Number(c.toFixed(2)) : null;
-              xauSource = 'CoinGecko PAXG';
-            }
-          } catch (e3: any) {
-            errors.push(`XAU CoinGecko: ${e3?.message || e3}`);
-          }
         }
       })();
 

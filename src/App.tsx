@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { translations } from './translations';
 import AdminPanel from './AdminPanel';
-import RazgonCard from './RazgonCard';
+import RazgonCard, { LiveRazgonStatusCard } from './RazgonCard';
 import DepozitRazgon from './DepozitRazgon';
 import VipPaymentPage, { VipTariffKey } from './VipPaymentPage';
 import RazgonEarlyWarning, {
@@ -22,6 +22,7 @@ import {
   saveStoredPriceHistory,
   fetchPublicLivePrices,
   fetchPublicCandles,
+  computeLiveRazgonStatus,
   TickerItem,
   PriceTick,
 } from './marketData';
@@ -31,7 +32,6 @@ import {
   AppSettings,
   RazgonAlertSettings,
   getLocalRazgonAlertSettings,
-  saveRazgonAlert,
   isAdminPhone,
   formatPhoneDisplay,
   registerUser,
@@ -53,25 +53,25 @@ import {
   GOOGLE_AUTH_ERROR_UZ_MSG,
 } from './supabaseClient';
 
-// All 8 Professional Strategy definitions
+// All 8 Professional Strategy definitions (no hardcoded prices)
 const STRATEGIES_LIST = [
   {
     id: 'SMC / ICT',
     name: 'SMC / ICT (Smart Money Concepts)',
     difficulty: 'Qiyin',
     bestTf: 'H1, H4',
-    bestPair: 'XAUUSD, EURUSD',
+    bestPair: 'XAUUSD',
     desc: 'Bank va yirik investorlarning izidan borish strategiyasi. Order Block, Liquidity, BOS, CHoCH va Fair Value Gap (FVG) zonalarini aniqlashga asoslangan.',
     buyRule: 'Likvidlik yig\'ilgandan so\'ng Order Block zonasidan narx qaytganda va BOS tasdiqlanganda.',
     sellRule: 'Yuqori likvidlik yutilib, CHoCH pastga qarab buzilganda va FVG yopilganda.',
-    example: 'XAUUSD H1 grafikida 2,650 da Order Block aniqlanib, narx yuqoriga sakradi.'
+    example: 'XAUUSD H1 grafikida jonli narx Order Block zonasidan tasdiqlanganidan so\'ng kuchli impuls berdi.'
   },
   {
     id: 'Price Action',
     name: 'Price Action (Shamchalar Tahlili)',
     difficulty: 'O\'rta',
     bestTf: 'M15, H1, H4',
-    bestPair: 'Barcha juftliklar',
+    bestPair: 'EURUSD',
     desc: 'Indikatorlarsiz faqat yapon shamchalari (Pin Bar, Engulfing, Doji) va darajalar yordamida savdo qilish.',
     buyRule: 'Qo\'llab-quvvatlash darajasida Bullish Engulfing yoki Pin Bar shakllanganda.',
     sellRule: 'Qarshilik darajasida Bearish Engulfing yoki Shooting Star paydo bo\'lganda.',
@@ -82,18 +82,18 @@ const STRATEGIES_LIST = [
     name: 'Scalping (Tezkor Savdo)',
     difficulty: 'Qiyin',
     bestTf: 'M1, M5',
-    bestPair: 'XAUUSD, GBPUSD',
+    bestPair: 'XAUUSD',
     desc: 'Kun davomida kichik harakatlardan tezda foyda olish. Kichik stop-loss va yuqori lot hajmi ishlatiladi.',
     buyRule: 'M1 taymfreymda tezkor impuls va spred past bo\'lganda.',
     sellRule: 'M5 qarshilik zonasidan tezkor qaytish kuzatilganda.',
-    example: 'XAUUSD da M1 da 10-15 pipslik tezkor daromad olindi.'
+    example: 'XAUUSD da M1 da jonli tiklar keskin tezlashganda qisqa masofada foyda olindi.'
   },
   {
     id: 'Trend Following',
     name: 'Trend Following (Trend Bo\'ylab)',
     difficulty: 'Oson',
     bestTf: 'H1, H4, D1',
-    bestPair: 'Barcha juftliklar',
+    bestPair: 'USDJPY',
     desc: '"Trend - sizning do\'stingiz". Faqat asosiy trend yo\'nalishida savdo ochish strategiyasi.',
     buyRule: 'O\'sish trendida (Higher Highs & Higher Lows) korreksiyadan so\'ng.',
     sellRule: 'Pasayish trendida qarshilik zonasidan qaytganda.',
@@ -104,29 +104,29 @@ const STRATEGIES_LIST = [
     name: 'Support / Resistance (Qo\'llab-quvvatlash va Qarshilik)',
     difficulty: 'Oson',
     bestTf: 'M30, H1, H4',
-    bestPair: 'Barcha juftliklar',
+    bestPair: 'GBPUSD',
     desc: 'Gorizontal narx darajalari va ulardan sakrash yoki teshib o\'tishga asoslangan klassik strategiya.',
     buyRule: 'Qo\'llab-quvvatlash chizig\'iga kelib sakragan shamni ko\'rganda.',
     sellRule: 'Qarshilik darajasiga tegib pastga qaytganda.',
-    example: 'GBPUSD da 1.2500 darajasidan uch marta sakrash kuzatildi.'
+    example: 'GBPUSD da asosiy qo\'llab-quvvatlash darajasidan uch marta sakrash kuzatildi.'
   },
   {
     id: 'Breakout',
     name: 'Breakout (Darajani Teshish va Retest)',
     difficulty: 'O\'rta',
     bestTf: 'M15, H1',
-    bestPair: 'BTCUSD, XAUUSD',
+    bestPair: 'BTCUSD',
     desc: 'Muhim daraja yoki uchburchak shakllanishi buzib o\'tilgach (breakout), retest vaqtida kirish.',
     buyRule: 'Qarshilik darajasi kuchli hajm bilan buzib o\'tilib, qaytib kelib (retest) yana yuqoriga ketganda.',
     sellRule: 'Qo\'llab-quvvatlash darajasi buzilib, pastga retest qilinganda.',
-    example: 'BTCUSD da 95,000 qarshiligi teshilib, retestdan so\'ng raketadek o\'sdi.'
+    example: 'BTCUSD da asosiy qarshilik darajasi teshilib, retestdan so\'ng kuchli o\'sish kuzatildi.'
   },
   {
     id: 'RSI + MACD',
     name: 'RSI + MACD (Indikatorlar Dueti)',
     difficulty: 'O\'rta',
     bestTf: 'H1, H4',
-    bestPair: 'EURUSD, GBPUSD',
+    bestPair: 'EURUSD',
     desc: 'Relative Strength Index (RSI) haddan tashqari sotib yuborish/sotish zonalari va MACD kesishmalarini birlashtirish.',
     buyRule: 'RSI 30 dan pastdan yuqoriga kesib o\'tganda va MACD chiziqlari o\'sish kesishmasini berganda.',
     sellRule: 'RSI 70 dan tushganda va MACD pasayish signali berganda.',
@@ -140,8 +140,8 @@ const STRATEGIES_LIST = [
     bestPair: 'XAUUSD',
     desc: 'Faqat oltin (XAUUSD) uchun London va Nyu-York sessiyalari ochilishidagi o\'zgaruvchanlikka asoslangan strategiya.',
     buyRule: 'London sessiyasi boshida soxta pastlik (sweep) olingach, yuqoriga qaytganda.',
-    sellRule: 'Nyu-York sessiyasida yuqori likvidlik olinib, sharp red bar yopilganda.',
-    example: 'XAUUSD London ochilishida 15:00 da 20 pips pastga tushib, darhol yuqoriga qaytdi.'
+    sellRule: 'Nyu-York sessiyasida yuqori likvidlik olinib, kuchli pasayish shami yopilganda.',
+    example: 'XAUUSD London ochilishida soxta pastlik (sweep) qilib, darhol yuqoriga qaytdi.'
   }
 ];
 
@@ -262,14 +262,14 @@ export default function App() {
     };
   });
 
-  // Version check & clear old fake data synchronously on startup
+  // Version check & clear old stale data synchronously on startup
   const ensureLiveVersion = () => {
     try {
       const ver = localStorage.getItem('forex_version');
-      if (ver !== 'v3-live') {
+      if (ver !== 'v4-live') {
         localStorage.removeItem('forex_robot_signals_v3');
         localStorage.removeItem('forex_history_v6');
-        localStorage.setItem('forex_version', 'v3-live');
+        localStorage.setItem('forex_version', 'v4-live');
         return true;
       }
     } catch {
@@ -335,7 +335,7 @@ export default function App() {
   // Robot Signals Feed (No demo signals, remove fake XAUUSD < 3000)
   const [robotSignals, setRobotSignals] = useState<any[]>(() => {
     try {
-      if (localStorage.getItem('forex_version') !== 'v3-live') return [];
+      if (localStorage.getItem('forex_version') !== 'v4-live') return [];
       const saved = localStorage.getItem('forex_robot_signals_v3');
       if (saved) {
         const cleaned = filterFakeXauSignals(JSON.parse(saved));
@@ -387,7 +387,7 @@ export default function App() {
   // History state (remove fake XAUUSD < 3000)
   const [historyList, setHistoryList] = useState<any[]>(() => {
     try {
-      if (localStorage.getItem('forex_version') !== 'v3-live') return [];
+      if (localStorage.getItem('forex_version') !== 'v4-live') return [];
       const saved = localStorage.getItem('forex_history_v6');
       if (saved) {
         const cleaned = filterFakeXauSignals(JSON.parse(saved));
@@ -855,134 +855,122 @@ export default function App() {
     }
 
     if (liveStatus !== 'success') {
-      setRobotError('Avval jonli narx yuklanishini kuting');
+      setRobotError('Narx yuklanmoqda');
       return;
     }
 
     const pairsArr = robotPairs.length > 0 ? robotPairs : ['XAUUSD', 'EURUSD'];
-    const selectedRobotPair = pairsArr[Math.floor(Math.random() * pairsArr.length)] || 'XAUUSD';
+    const selectedRobotPair =
+      robotMode === 'razgon'
+        ? (pairsArr.includes('XAUUSD') ? 'XAUUSD' : pairsArr[0] || 'XAUUSD')
+        : pairsArr[Math.floor(Math.random() * pairsArr.length)] || 'XAUUSD';
     const currentTicker = tickers.find((t) => t.symbol === selectedRobotPair);
     const livePrice = currentTicker?.price;
 
     if (typeof livePrice !== 'number' || !Number.isFinite(livePrice) || livePrice <= 0) {
-      setRobotError('Avval jonli narx yuklanishini kuting');
+      setRobotError('Narx yuklanmoqda');
       return;
     }
 
     setIsRobotAnalyzing(true);
 
-    // 🚀 RAZGON REJIMI (M5, M15, H1 multi-timeframe impulse breakout analysis)
+    // 🚀 RAZGON REJIMI (Strict live price + stored 5-minute ticks calculation)
     if (robotMode === 'razgon') {
       if (!userProfile.isVip && !isAdmin) {
         setIsRobotAnalyzing(false);
         setShowVipModal(true);
         return;
       }
-      setScanStatusText(`🚀 ${selectedRobotPair} M5/M15/H1 razgon skanerlanmoqda...`);
+      setScanStatusText(`🚀 ${selectedRobotPair} jonli tiklar hisoblanmoqda...`);
       try {
-        const res = await fetch('/api/razgon-analyze', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            pair: selectedRobotPair,
-            livePrice,
-            strategy: robotStrategy,
-            risk: robotRisk,
-            lot: robotLot,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok || !data?.success || !data?.razgon) {
-          setRobotError(data?.error || "AI ulanmadi, qayta urinib ko'ring");
+        const liveRz = computeLiveRazgonStatus(selectedRobotPair, tickers, priceHistory);
+        if (!liveRz.loaded) {
+          setRobotError('Narx yuklanmoqda');
           return;
         }
-        const rz = data.razgon;
+
         const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        const hasSignal = liveRz.direction === 'BUY' || liveRz.direction === 'SELL';
+        const reasonText = hasSignal
+          ? `${liveRz.pair} oxirgi 5 daqiqada ${liveRz.move5mFormatted} harakat qildi (${liveRz.tickCount5m} ta jonli tik). Joriy narx: ${liveRz.currentPrice}, Trigger: ${liveRz.triggerPrice}, SL: ${liveRz.stopLoss}, TP: ${liveRz.takeProfit}.`
+          : `${liveRz.pair} oxirgi 5 daqiqalik harakati ${liveRz.move5mFormatted} (chegara: ±${liveRz.threshold}). Yo'nalish: Kutilmoqda.`;
+
         const newRazgonSig = {
           id: Date.now(),
           isRazgon: true,
           time: nowStr,
           sourceTime: lastUpdateTime,
-          pair: rz.pair || selectedRobotPair,
-          timeframe: 'M5/M15/H1',
-          type: rz.direction || 'KUTISH',
-          razgonStatus: rz.razgonStatus,
-          direction: rz.direction,
-          currentPrice: String(livePrice),
-          livePrice: String(livePrice),
-          triggerPrice: rz.triggerPrice,
-          entry: rz.entry,
-          stopLoss: rz.stopLoss,
-          sl: rz.stopLoss,
-          takeProfit1: rz.takeProfit1,
-          tp1: rz.takeProfit1,
-          takeProfit2: rz.takeProfit2,
-          tp2: rz.takeProfit2,
-          takeProfit3: rz.takeProfit3,
-          tp3: rz.takeProfit3,
-          bigTarget: rz.bigTarget,
-          distancePoints: rz.distancePoints,
-          distancePercent: rz.distancePercent,
-          probability: rz.probability,
-          estimatedTime: rz.estimatedTime,
-          invalidation: rz.invalidation,
-          razgonSabablari: rz.razgonSabablari || [],
-          reason: rz.reason,
-          strategy: rz.strategy || robotStrategy,
-          candleCounts: rz.candleCounts,
-          loadedTimeframes: rz.loadedTimeframes,
-          status: rz.razgonStatus,
+          pair: liveRz.pair,
+          timeframe: '5m Tiklar',
+          type: liveRz.direction,
+          razgonStatus: liveRz.razgonStatus,
+          direction: liveRz.direction,
+          currentPrice: liveRz.currentPrice,
+          livePrice: liveRz.currentPrice,
+          move5m: liveRz.move5mFormatted,
+          triggerPrice: liveRz.triggerPrice,
+          entry: liveRz.entry,
+          stopLoss: liveRz.stopLoss,
+          sl: liveRz.stopLoss,
+          takeProfit1: liveRz.takeProfit,
+          tp1: liveRz.takeProfit,
+          takeProfit2: '---',
+          tp2: '---',
+          takeProfit3: '---',
+          tp3: '---',
+          bigTarget: liveRz.takeProfit,
+          distancePoints: liveRz.move5mFormatted,
+          distancePercent: `${liveRz.confidence}%`,
+          probability: liveRz.confidence,
+          estimatedTime: '5 daq oyna',
+          invalidation: liveRz.stopLoss,
+          razgonSabablari: [
+            `Joriy jonli narx (${liveRz.source}): ${liveRz.currentPrice}`,
+            `5 daqiqalik harakat: ${liveRz.move5mFormatted} (${liveRz.tickCount5m} ta tik)`,
+            `Yo'nalish: ${liveRz.direction}`,
+          ],
+          reason: reasonText,
+          strategy: robotStrategy,
+          status: hasSignal ? liveRz.razgonStatus : 'Kutilmoqda',
         };
 
         setRobotSignals((prev) => [newRazgonSig, ...prev]);
 
-        const historyItem = {
-          id: Date.now(),
-          date: new Date().toISOString().replace('T', ' ').substring(0, 16),
-          pair: newRazgonSig.pair,
-          type: newRazgonSig.direction,
-          isRazgon: true,
-          razgonStatus: newRazgonSig.razgonStatus,
-          result: newRazgonSig.razgonStatus,
-          profit: 'Ochiq',
-          entry: newRazgonSig.triggerPrice !== '---' ? newRazgonSig.triggerPrice : newRazgonSig.entry,
-          tf: 'M5/M15/H1',
-          strategy: newRazgonSig.strategy,
-          source: '🚀 Razgon',
-        };
-        setHistoryList((prev) => [historyItem, ...prev]);
+        if (hasSignal) {
+          const historyItem = {
+            id: Date.now(),
+            date: new Date().toISOString().replace('T', ' ').substring(0, 16),
+            pair: newRazgonSig.pair,
+            type: newRazgonSig.direction,
+            isRazgon: true,
+            razgonStatus: newRazgonSig.razgonStatus,
+            result: newRazgonSig.razgonStatus,
+            profit: 'Ochiq',
+            entry: newRazgonSig.triggerPrice,
+            tf: '5m Tiklar',
+            strategy: newRazgonSig.strategy,
+            source: '🚀 Razgon',
+          };
+          setHistoryList((prev) => [historyItem, ...prev]);
 
-        saveSignal({
-          phone: userProfile.phone || '',
-          pair: newRazgonSig.pair,
-          signal: `🚀 ${newRazgonSig.razgonStatus} ${newRazgonSig.direction}`,
-          entry: String(newRazgonSig.entry),
-          stop_loss: String(newRazgonSig.sl),
-          take_profit: String(newRazgonSig.bigTarget || newRazgonSig.tp1),
-          strategy: newRazgonSig.strategy,
-          reason: newRazgonSig.reason,
-          confidence: newRazgonSig.probability,
-          source: '🚀 Razgon',
-        }).then((r) => {
-          if (r.serverConnected) setServerConnected(true);
-        });
+          saveSignal({
+            phone: userProfile.phone || '',
+            pair: newRazgonSig.pair,
+            signal: `🚀 ${newRazgonSig.razgonStatus} ${newRazgonSig.direction}`,
+            entry: String(newRazgonSig.entry),
+            stop_loss: String(newRazgonSig.sl),
+            take_profit: String(newRazgonSig.tp1),
+            strategy: newRazgonSig.strategy,
+            reason: newRazgonSig.reason,
+            confidence: newRazgonSig.probability,
+            source: '🚀 Razgon',
+          }).then((r) => {
+            if (r.serverConnected) setServerConnected(true);
+          });
 
-        const prevStatus = lastRazgonStatusRef.current[newRazgonSig.pair];
-        lastRazgonStatusRef.current[newRazgonSig.pair] = newRazgonSig.razgonStatus;
-
-        if (newRazgonSig.razgonStatus === 'RAZGON TAYYOR' && prevStatus !== 'RAZGON TAYYOR') {
-          setTopBannerAlert(`🚀 RAZGON TAYYOR: ${newRazgonSig.pair} ${newRazgonSig.direction}, trigger ${newRazgonSig.triggerPrice}`);
-          setTimeout(() => setTopBannerAlert(null), 7000);
-        } else if (newRazgonSig.razgonStatus === 'RAZGON TAYYOR') {
-          setTopBannerAlert(`🚀 RAZGON TAYYOR: ${newRazgonSig.pair} ${newRazgonSig.direction}, trigger ${newRazgonSig.triggerPrice}`);
-          setTimeout(() => setTopBannerAlert(null), 6000);
-        } else if (newRazgonSig.razgonStatus === 'RAZGON YAQIN') {
-          setTopBannerAlert(`⏳ RAZGON YAQIN: ${newRazgonSig.pair} ${newRazgonSig.direction}, trigger ${newRazgonSig.triggerPrice}`);
-          setTimeout(() => setTopBannerAlert(null), 5000);
+          setTopBannerAlert(`🚀 RAZGON TAYYOR: ${newRazgonSig.pair} ${newRazgonSig.direction}, Trigger ${newRazgonSig.triggerPrice}`);
+          setTimeout(() => setTopBannerAlert(null), 6500);
         }
-      } catch (err) {
-        console.warn('Razgon robot check error:', err);
-        setRobotError("AI ulanmadi, qayta urinib ko'ring");
       } finally {
         setIsRobotAnalyzing(false);
       }
@@ -1145,14 +1133,13 @@ export default function App() {
     return () => clearInterval(timer);
   }, [robotActive, robotInterval, robotMode]);
 
-  // 🚀 Razgon Early Warning background monitor (every 60s while app is open)
+  // 🚀 Razgon Early Warning background monitor (pure live ticks in-app; server razgon-alert handles Telegram)
   const runEarlyWarningScanRef = useRef<(forceAi?: boolean) => Promise<void>>(async () => {});
 
-  const runEarlyWarningScan = async (forceAi = false) => {
+  const runEarlyWarningScan = async (forceCheck = false) => {
     if (earlyScanInFlightRef.current) return;
     if (!isLoggedIn || (!userProfile.isVip && !isAdmin)) return;
-    if (!forceAi && !earlyWarningSettings.enabled) return;
-    if (!forceAi && Date.now() < earlyRateLimitUntilRef.current) return;
+    if (!forceCheck && !earlyWarningSettings.enabled) return;
 
     const pairsToWatch = earlyWarningSettings.pairs.length > 0 ? earlyWarningSettings.pairs : ['XAUUSD'];
     earlyScanInFlightRef.current = true;
@@ -1160,131 +1147,83 @@ export default function App() {
 
     try {
       const nowLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-      let aiCheckedCount = 0;
-      let rateLimitMessage = '';
+      let loadedCount = 0;
+      let triggeredCount = 0;
 
       for (const pairSymbol of pairsToWatch) {
-        const tkr = tickers.find((t) => t.symbol === pairSymbol);
-        const livePrice = tkr?.price;
-        if (typeof livePrice !== 'number' || !Number.isFinite(livePrice) || livePrice <= 0) continue;
+        const liveRz = computeLiveRazgonStatus(pairSymbol, tickers, priceHistory);
+        if (!liveRz.loaded) continue;
+        loadedCount++;
 
-        try {
-          const res = await fetch('/api/razgon-early-warning', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
+        if (
+          (liveRz.direction === 'BUY' || liveRz.direction === 'SELL') &&
+          liveRz.confidence >= earlyWarningSettings.minConfidence
+        ) {
+          triggeredCount++;
+          const cooldownKey = `${pairSymbol}_${liveRz.direction}`;
+          const lastSent = earlyCooldownRef.current[cooldownKey] || 0;
+          const cooldownMs = 15 * 60 * 1000;
+
+          if (forceCheck || Date.now() - lastSent >= cooldownMs) {
+            earlyCooldownRef.current[cooldownKey] = Date.now();
+
+            const warningItem: ActiveEarlyWarning = {
+              id: Date.now(),
               pair: pairSymbol,
-              livePrice,
-              warningMinutes: earlyWarningSettings.warningMinutes,
-              forceAi: forceAi && pairSymbol === pairsToWatch[0],
-            }),
-          });
-          const data = await res.json();
-          if (res.status === 429 || data?.rateLimited) {
-            const backoffMs = Math.min(Number(data?.retryAfterMs) || 15 * 60 * 1000, 60 * 60 * 1000);
-            earlyRateLimitUntilRef.current = Date.now() + backoffMs;
-            rateLimitMessage =
-              data?.error || "AI kunlik limiti tugadi (20 ta so'rov/kun). Keyinroq qayta urinib ko'ring.";
-            break;
-          }
-          if (!res.ok || !data?.success) continue;
-          if (data.checkedAi) aiCheckedCount++;
+              status: 'TAYYOR',
+              direction: liveRz.direction,
+              currentPrice: liveRz.currentPrice,
+              triggerPrice: liveRz.triggerPrice,
+              entry: liveRz.entry,
+              stopLoss: liveRz.stopLoss,
+              takeProfit1: liveRz.takeProfit,
+              takeProfit2: '---',
+              takeProfit3: '---',
+              bigTarget: liveRz.takeProfit,
+              confidence: liveRz.confidence,
+              estimatedMinutes: earlyWarningSettings.warningMinutes,
+              reason: `${pairSymbol} oxirgi 5 daqiqalik harakat: ${liveRz.move5mFormatted} (${liveRz.tickCount5m} ta jonli tik). Joriy narx: ${liveRz.currentPrice}.`,
+              createdAt: new Date().toISOString(),
+            };
 
-          const alertObj = data.alert;
-          if (!alertObj) continue;
-
-          const statusUpper = String(alertObj.status || '').toUpperCase();
-          const dirUpper = String(alertObj.direction || 'BUY').toUpperCase();
-          const conf = Number(alertObj.confidence || 0);
-
-          if (
-            (statusUpper === 'TAYYORLANMOQDA' || statusUpper === 'TAYYOR') &&
-            conf >= earlyWarningSettings.minConfidence
-          ) {
-            const cooldownKey = `${pairSymbol}_${dirUpper}`;
-            const lastSent = earlyCooldownRef.current[cooldownKey] || 0;
-            const cooldownMs = 15 * 60 * 1000; // max once in 15 minutes per pair+direction
-
-            if (forceAi || Date.now() - lastSent >= cooldownMs) {
-              earlyCooldownRef.current[cooldownKey] = Date.now();
-
-              const warningItem: ActiveEarlyWarning = {
-                id: Date.now(),
-                pair: pairSymbol,
-                status: statusUpper,
-                direction: dirUpper,
-                currentPrice: String(alertObj.currentPrice || livePrice),
-                triggerPrice: String(alertObj.triggerPrice || '---'),
-                entry: String(alertObj.entry || livePrice),
-                stopLoss: String(alertObj.stopLoss || '---'),
-                takeProfit1: String(alertObj.takeProfit1 || '---'),
-                takeProfit2: String(alertObj.takeProfit2 || '---'),
-                takeProfit3: String(alertObj.takeProfit3 || '---'),
-                bigTarget: String(alertObj.bigTarget || '---'),
-                confidence: conf,
-                estimatedMinutes: Number(alertObj.estimatedMinutes ?? earlyWarningSettings.warningMinutes),
-                reason: String(alertObj.reason || ''),
-                createdAt: new Date().toISOString(),
-              };
-
-              if (earlyWarningSettings.sound) {
-                playRazgonAlertSound(statusUpper === 'TAYYOR');
-              }
-
-              if (earlyWarningSettings.inAppBanner) {
-                setActiveEarlyWarning(warningItem);
-                setTopBannerAlert(
-                  statusUpper === 'TAYYOR'
-                    ? `🚀 RAZGON BOSHLANDI! ${pairSymbol} ${dirUpper}`
-                    : `🚀 RAZGON TAYYORLANMOQDA! ${pairSymbol} ${dirUpper}, ~${warningItem.estimatedMinutes} daq, Trigger: ${warningItem.triggerPrice}`
-                );
-                setTimeout(() => setTopBannerAlert(null), 8000);
-              }
-
-              // Save alert in Tarix with 🚀 icon
-              const histItem = {
-                id: warningItem.id,
-                date: new Date().toISOString().replace('T', ' ').substring(0, 16),
-                pair: pairSymbol,
-                type: dirUpper,
-                isRazgon: true,
-                razgonStatus: statusUpper,
-                result: `${statusUpper} (${conf}%)`,
-                profit: 'Ochiq',
-                entry: warningItem.triggerPrice,
-                tf: 'M1/M5',
-                strategy: 'Razgon Ogohlantirish',
-                source: '🚀 Razgon Alert',
-              };
-              setHistoryList((prev) => [histItem, ...prev]);
-
-              // Insert into Supabase forex_alerts table (+ localStorage fallback)
-              saveRazgonAlert({
-                phone: userProfile.phone || '',
-                telegram: earlyWarningSettings.telegramUsername || userProfile.telegram || '',
-                pair: pairSymbol,
-                direction: dirUpper,
-                trigger_price: warningItem.triggerPrice,
-                confidence: conf,
-                status: statusUpper,
-                created_at: warningItem.createdAt,
-              }).then((r) => {
-                if (r.serverConnected) setServerConnected(true);
-              });
+            if (earlyWarningSettings.sound) {
+              playRazgonAlertSound(true);
             }
+
+            if (earlyWarningSettings.inAppBanner) {
+              setActiveEarlyWarning(warningItem);
+              setTopBannerAlert(
+                `🚀 RAZGON BOSHLANDI! ${pairSymbol} ${liveRz.direction} • Trigger: ${liveRz.triggerPrice}`
+              );
+              setTimeout(() => setTopBannerAlert(null), 8000);
+            }
+
+            const histItem = {
+              id: warningItem.id,
+              date: new Date().toISOString().replace('T', ' ').substring(0, 16),
+              pair: pairSymbol,
+              type: liveRz.direction,
+              isRazgon: true,
+              razgonStatus: 'RAZGON TAYYOR',
+              result: `TAYYOR (${liveRz.confidence}%)`,
+              profit: 'Ochiq',
+              entry: liveRz.triggerPrice,
+              tf: '5m Tiklar',
+              strategy: 'Razgon Ogohlantirish',
+              source: '🚀 Razgon Alert',
+            };
+            setHistoryList((prev) => [histItem, ...prev]);
           }
-        } catch {
-          // continue checking remaining pairs
         }
       }
 
       setEarlyScanTime(nowLabel);
       setEarlyScanNote(
-        rateLimitMessage
-          ? rateLimitMessage
-          : aiCheckedCount > 0
-          ? `${pairsToWatch.length} ta juftlik tekshirildi (${aiCheckedCount} ta AI chuqur tahlil)`
-          : `${pairsToWatch.length} ta juftlik M1/M5 tekshirildi — kuchli belgi hali yo'q`
+        loadedCount === 0
+          ? 'Narx yuklanmoqda'
+          : triggeredCount > 0
+          ? `${loadedCount} ta juftlik tekshirildi (${triggeredCount} ta signal)`
+          : `${loadedCount} ta juftlik jonli tiklari tekshirildi — Kutilmoqda`
       );
     } finally {
       earlyScanInFlightRef.current = false;
@@ -1696,12 +1635,92 @@ export default function App() {
       return;
     }
 
-    if (analyzeMode === 'razgon' && !chartImage) {
-      const tkr = tickers.find((t) => t.symbol === selectedPair);
-      if (!tkr || typeof tkr.price !== 'number') {
-        setUploadWarning("Avval grafik skrinshotini yuklang yoki jonli narx yuklanishini kuting");
+    if (analyzeMode === 'razgon') {
+      const liveRz = computeLiveRazgonStatus(selectedPair, tickers, priceHistory);
+      if (!liveRz.loaded) {
+        setUploadWarning('Narx yuklanmoqda');
         return;
       }
+
+      if (!userProfile.isVip && !isAdmin && userProfile.freeAnalysesToday <= 0) {
+        setShowVipModal(true);
+        return;
+      }
+
+      setUploadWarning('');
+      setAnalysisResult(null);
+
+      const hasSignal = liveRz.direction === 'BUY' || liveRz.direction === 'SELL';
+      const rz = {
+        pair: liveRz.pair,
+        isRazgon: true,
+        razgonStatus: liveRz.razgonStatus,
+        direction: liveRz.direction,
+        currentPrice: liveRz.currentPrice,
+        livePrice: liveRz.currentPrice,
+        move5m: liveRz.move5mFormatted,
+        triggerPrice: liveRz.triggerPrice,
+        entry: liveRz.entry,
+        stopLoss: liveRz.stopLoss,
+        takeProfit1: liveRz.takeProfit,
+        takeProfit2: '---',
+        takeProfit3: '---',
+        bigTarget: liveRz.takeProfit,
+        distancePoints: liveRz.move5mFormatted,
+        distancePercent: `${liveRz.confidence}%`,
+        probability: liveRz.confidence,
+        estimatedTime: '5 daq oyna',
+        invalidation: liveRz.stopLoss,
+        razgonSabablari: [
+          `Joriy jonli narx (${liveRz.source}): ${liveRz.currentPrice}`,
+          `5 daqiqalik harakat: ${liveRz.move5mFormatted} (${liveRz.tickCount5m} ta tik)`,
+          `Yo'nalish: ${liveRz.direction}`,
+        ],
+        reason: hasSignal
+          ? `${liveRz.pair} oxirgi 5 daqiqada ${liveRz.move5mFormatted} harakat qildi. Joriy narx: ${liveRz.currentPrice}, Trigger: ${liveRz.triggerPrice}, SL: ${liveRz.stopLoss}, TP: ${liveRz.takeProfit}.`
+          : `${liveRz.pair} oxirgi 5 daqiqalik harakati ${liveRz.move5mFormatted} (chegara: ±${liveRz.threshold}). Yo'nalish: Kutilmoqda.`,
+        strategy: selectedStrategy,
+        sourceTime: lastUpdateTime,
+      };
+      setRazgonResult(rz);
+
+      if (hasSignal) {
+        const historyItem = {
+          id: Date.now(),
+          date: new Date().toISOString().replace('T', ' ').substring(0, 16),
+          pair: rz.pair,
+          type: rz.direction,
+          isRazgon: true,
+          razgonStatus: rz.razgonStatus,
+          result: rz.razgonStatus,
+          profit: 'Ochiq',
+          entry: rz.triggerPrice,
+          tf: '5m Tiklar',
+          strategy: selectedStrategy,
+          source: '🚀 Razgon',
+          thumbnail: chartImage || undefined,
+        };
+        setHistoryList((prev) => [historyItem, ...prev]);
+
+        saveSignal({
+          phone: userProfile.phone || '',
+          pair: String(rz.pair),
+          signal: `🚀 ${rz.razgonStatus} ${rz.direction}`,
+          entry: String(rz.entry),
+          stop_loss: String(rz.stopLoss),
+          take_profit: String(rz.takeProfit1),
+          strategy: selectedStrategy,
+          reason: String(rz.reason),
+          confidence: rz.probability,
+          source: '🚀 Razgon',
+        }).then((r) => {
+          if (r.serverConnected) setServerConnected(true);
+        });
+
+        setTopBannerAlert(`🚀 RAZGON TAYYOR: ${rz.pair} ${rz.direction}, Trigger ${rz.triggerPrice}`);
+        setTimeout(() => setTopBannerAlert(null), 6500);
+      }
+      return;
     }
 
     if (!userProfile.isVip && !isAdmin && userProfile.freeAnalysesToday <= 0) {
@@ -1713,72 +1732,6 @@ export default function App() {
     setIsScanning(true);
     setAnalysisResult(null);
     setRazgonResult(null);
-
-    if (analyzeMode === 'razgon') {
-      setScanStepText("🚀 M5/M15/H1 razgon impulsi skanerlanmoqda...");
-      try {
-        const liveTkr = tickers.find((t) => t.symbol === selectedPair);
-        const res = await fetch('/api/razgon-analyze', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            pair: selectedPair,
-            livePrice: liveTkr?.price ?? '',
-            strategy: selectedStrategy,
-            image: chartImage || undefined,
-          }),
-        });
-        const data = await res.json();
-        setIsScanning(false);
-        if (!res.ok || !data?.success || !data?.razgon) {
-          setUploadWarning(data?.error || "AI ulanmadi, qayta urinib ko'ring");
-          return;
-        }
-        const rz = data.razgon;
-        setRazgonResult(rz);
-
-        const historyItem = {
-          id: Date.now(),
-          date: new Date().toISOString().replace('T', ' ').substring(0, 16),
-          pair: rz.pair || selectedPair,
-          type: rz.direction || 'KUTISH',
-          isRazgon: true,
-          razgonStatus: rz.razgonStatus,
-          result: rz.razgonStatus,
-          profit: 'Ochiq',
-          entry: rz.triggerPrice !== '---' ? rz.triggerPrice : rz.entry,
-          tf: 'M5/M15/H1',
-          strategy: selectedStrategy,
-          source: '🚀 Razgon',
-          thumbnail: chartImage || undefined,
-        };
-        setHistoryList((prev) => [historyItem, ...prev]);
-
-        saveSignal({
-          phone: userProfile.phone || '',
-          pair: String(rz.pair || selectedPair),
-          signal: `🚀 ${rz.razgonStatus} ${rz.direction}`,
-          entry: String(rz.entry || '---'),
-          stop_loss: String(rz.stopLoss || '---'),
-          take_profit: String(rz.bigTarget || rz.takeProfit1 || '---'),
-          strategy: selectedStrategy,
-          reason: String(rz.reason || ''),
-          confidence: rz.probability,
-          source: '🚀 Razgon',
-        }).then((r) => {
-          if (r.serverConnected) setServerConnected(true);
-        });
-
-        if (rz.razgonStatus === 'RAZGON TAYYOR') {
-          setTopBannerAlert(`🚀 RAZGON TAYYOR: ${rz.pair} ${rz.direction}, trigger ${rz.triggerPrice}`);
-          setTimeout(() => setTopBannerAlert(null), 6500);
-        }
-      } catch {
-        setIsScanning(false);
-        setUploadWarning("AI ulanmadi, qayta urinib ko'ring");
-      }
-      return;
-    }
 
     setScanStepText("AI grafikni o'qiyapti...");
     setTimeout(() => {
@@ -1796,12 +1749,23 @@ export default function App() {
     }
 
     try {
+      const selectedTicker = tickers.find((t) => t.symbol === selectedPair);
+      const livePricesMap: Record<string, number> = {};
+      tickers.forEach((t) => {
+        if (typeof t.price === 'number' && Number.isFinite(t.price) && t.price > 0) {
+          livePricesMap[t.symbol] = t.price;
+        }
+      });
+
       const res = await fetch('/api/analyze-chart', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           image: chartImage,
-          strategy: selectedStrategy
+          strategy: selectedStrategy,
+          pair: selectedPair,
+          livePrice: selectedTicker?.price ?? undefined,
+          livePrices: livePricesMap,
         })
       });
       const data = await res.json();
@@ -2697,6 +2661,13 @@ export default function App() {
                 )}
               </div>
 
+              {analyzeMode === 'razgon' && (
+                <LiveRazgonStatusCard
+                  status={computeLiveRazgonStatus(selectedPair, tickers, priceHistory)}
+                  lastUpdateTime={lastUpdateTime}
+                />
+              )}
+
               <button 
                 onClick={runAiAnalysis}
                 disabled={isScanning}
@@ -2986,9 +2957,15 @@ export default function App() {
                   </div>
 
                   {robotMode === 'razgon' && (
-                    <div className="text-[11px] font-bold text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-1.5 inline-flex items-center gap-1.5">
-                      <Rocket className="w-3.5 h-3.5 text-orange-400" />
-                      <span>M5 + M15 + H1 ko'p taymfreym • Tezkor tekshiruv (har 2 daq)</span>
+                    <div className="space-y-3 text-left">
+                      <div className="text-[11px] font-bold text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-1.5 inline-flex items-center gap-1.5">
+                        <Rocket className="w-3.5 h-3.5 text-orange-400" />
+                        <span>Jonli narx + 5 daqiqalik tiklar • Tezkor tekshiruv</span>
+                      </div>
+                      <LiveRazgonStatusCard
+                        status={computeLiveRazgonStatus('XAUUSD', tickers, priceHistory)}
+                        lastUpdateTime={lastUpdateTime}
+                      />
                     </div>
                   )}
 
@@ -3016,7 +2993,7 @@ export default function App() {
                           ? "AI tahlil qilyapti..."
                           : liveStatus === 'success'
                           ? 'Hozir tekshirish'
-                          : 'Avval jonli narx yuklanishini kuting'}
+                          : 'Narx yuklanmoqda'}
                       </span>
                     </button>
                   </div>
@@ -3076,6 +3053,8 @@ export default function App() {
                   lastScanTime={earlyScanTime}
                   lastScanNote={earlyScanNote}
                   onManualScan={() => runEarlyWarningScan(true)}
+                  liveRazgonStatus={computeLiveRazgonStatus('XAUUSD', tickers, priceHistory)}
+                  lastUpdateTime={lastUpdateTime}
                 />
 
                 <div className="bg-zinc-900/70 border border-zinc-800 rounded-3xl p-6 space-y-4">
@@ -3551,9 +3530,18 @@ export default function App() {
 
                 <div>
                   <h2 className="text-xl font-black text-white">{activeStrategyDetail.name}</h2>
-                  <div className="flex gap-4 mt-2 text-xs text-zinc-400 font-mono">
+                  <div className="flex flex-wrap gap-4 mt-2 text-xs text-zinc-400 font-mono">
                     <span>Taymfreym: <strong className="text-amber-400">{activeStrategyDetail.bestTf}</strong></span>
                     <span>Juftlik: <strong className="text-amber-400">{activeStrategyDetail.bestPair}</strong></span>
+                    <span>
+                      Jonli narx:{' '}
+                      <strong className="text-emerald-400">
+                        {(() => {
+                          const tkr = tickers.find((t) => t.symbol === activeStrategyDetail.bestPair);
+                          return typeof tkr?.price === 'number' ? tkr.price.toLocaleString() : 'Narx yuklanmoqda';
+                        })()}
+                      </strong>
+                    </span>
                   </div>
                 </div>
 
