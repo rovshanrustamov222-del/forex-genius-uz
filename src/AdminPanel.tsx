@@ -76,6 +76,11 @@ function parseNumericPrice(raw: string): number {
   return Number.isFinite(val) ? val : 0;
 }
 
+function formatCardInput4x4(raw: string): string {
+  const digits = String(raw || '').replace(/\D/g, '').slice(0, 16);
+  return digits.replace(/(\d{4})(?=\d)/g, '$1 ');
+}
+
 function formatMoneyUzs(value: number): string {
   return value.toLocaleString('uz-UZ').replace(/,/g, ' ') + " so'm";
 }
@@ -142,10 +147,12 @@ export default function AdminPanel({
   const [newAdminPass, setNewAdminPass] = useState('');
   const [confirmAdminPass, setConfirmAdminPass] = useState('');
   const [supportPhoneInput, setSupportPhoneInput] = useState(settings.support_phone);
-  const [cardNumberInput, setCardNumberInput] = useState(settings.card_number || '');
+  const [cardNumberInput, setCardNumberInput] = useState(() =>
+    formatCardInput4x4(settings.card_number || '')
+  );
   const [cardOwnerInput, setCardOwnerInput] = useState(settings.card_owner || '');
   const [paymentTelegramInput, setPaymentTelegramInput] = useState(
-    settings.payment_telegram || '@Misterio9193'
+    settings.telegram_username || settings.payment_telegram || '@Misterio9193'
   );
   const [telegramVerification, setTelegramVerification] = useState<boolean>(
     settings.telegram_verification !== undefined ? Boolean(settings.telegram_verification) : true
@@ -162,9 +169,11 @@ export default function AdminPanel({
     setDefaultStrategy(settings.robot_default_strategy);
     setDefaultInterval(settings.robot_default_interval);
     setSupportPhoneInput(settings.support_phone);
-    setCardNumberInput(settings.card_number || '');
+    setCardNumberInput(formatCardInput4x4(settings.card_number || ''));
     setCardOwnerInput(settings.card_owner || '');
-    setPaymentTelegramInput(settings.payment_telegram || '@Misterio9193');
+    setPaymentTelegramInput(
+      settings.telegram_username || settings.payment_telegram || '@Misterio9193'
+    );
     setTelegramVerification(
       settings.telegram_verification !== undefined ? Boolean(settings.telegram_verification) : true
     );
@@ -422,36 +431,50 @@ export default function AdminPanel({
   };
 
   const handleSaveSystemSettings = async () => {
-    if (newAdminPass || confirmAdminPass) {
-      if (newAdminPass.length < 4) {
-        showToast('error', "Yangi parol kamida 4 ta belgidan iborat bo'lsin");
+    const trimmedPass = newAdminPass.trim();
+    const trimmedConfirm = confirmAdminPass.trim();
+    if (trimmedPass || trimmedConfirm) {
+      if (trimmedPass.length < 4) {
+        showToast('error', "Xato: Yangi parol kamida 4 ta belgidan iborat bo'lsin");
         return;
       }
-      if (newAdminPass !== confirmAdminPass) {
-        showToast('error', 'Parollar bir-biriga mos emas');
+      if (trimmedPass !== trimmedConfirm) {
+        showToast('error', 'Xato: Parollar bir-biriga mos emas');
         return;
       }
     }
+
+    const formattedCard = formatCardInput4x4(cardNumberInput);
+    const cleanedOwner = cardOwnerInput.trim();
+    const cleanedTelegram = paymentTelegramInput.trim() || '@Misterio9193';
+
     setSaving(true);
     try {
       let connected = serverConnected;
-      if (newAdminPass) {
-        const pwRes = await updateAdminPassword(newAdminPass);
+      if (trimmedPass) {
+        const pwRes = await updateAdminPassword(trimmedPass);
         connected = pwRes.serverConnected || connected;
         setNewAdminPass('');
         setConfirmAdminPass('');
       }
       const res = await saveSettings({
         support_phone: supportPhoneInput.trim() || '+998 94 170 91 93',
-        card_number: cardNumberInput.trim(),
-        card_owner: cardOwnerInput.trim(),
-        payment_telegram: paymentTelegramInput.trim() || '@Misterio9193',
+        card_number: formattedCard,
+        card_owner: cleanedOwner,
+        payment_telegram: cleanedTelegram,
+        telegram_username: cleanedTelegram,
         telegram_verification: telegramVerification,
         maintenance: maintenanceMode,
       });
       onSettingsUpdated(res.settings);
       onServerStatusChange(res.serverConnected || connected);
-      showToast('success', 'Tizim sozlamalari saqlandi');
+      if (res.error) {
+        showToast('error', `Xato: ${res.error}`);
+      } else {
+        showToast('success', 'Saqlandi ✅');
+      }
+    } catch (err: any) {
+      showToast('error', `Xato: ${err?.message ? String(err.message) : "Saqlab bo'lmadi"}`);
     } finally {
       setSaving(false);
     }
@@ -549,7 +572,7 @@ export default function AdminPanel({
   };
 
   return (
-    <div className="space-y-5 animate-fadeIn pb-6">
+    <div className="space-y-5 animate-fadeIn pb-32">
       {/* Top Header with Back Button */}
       <div className="bg-gradient-to-br from-zinc-900 via-purple-950/30 to-zinc-950 border border-amber-500/30 rounded-3xl p-4 shadow-xl">
         <div className="flex items-center justify-between gap-2">
@@ -621,13 +644,13 @@ export default function AdminPanel({
         </div>
       </div>
 
-      {/* Inline Feedback Toast */}
+      {/* Floating & Inline Feedback Toast */}
       {feedback && (
         <div
-          className={`flex items-center justify-between gap-2 px-4 py-3 rounded-2xl border text-xs font-bold ${
+          className={`fixed top-16 left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-md flex items-center justify-between gap-2 px-4 py-3 rounded-2xl border text-xs font-bold shadow-2xl backdrop-blur-md ${
             feedback.type === 'success'
-              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-              : 'bg-red-500/15 border-red-500/40 text-red-300'
+              ? 'bg-emerald-950/95 border-emerald-500/60 text-emerald-300'
+              : 'bg-red-950/95 border-red-500/60 text-red-300'
           }`}
         >
           <span className="flex items-center gap-2">
@@ -638,7 +661,7 @@ export default function AdminPanel({
             )}
             {feedback.text}
           </span>
-          <button onClick={() => setFeedback(null)} className="opacity-70 hover:opacity-100">
+          <button type="button" onClick={() => setFeedback(null)} className="opacity-70 hover:opacity-100">
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -1393,8 +1416,10 @@ export default function AdminPanel({
               <label className="block text-[11px] font-semibold text-zinc-400 mb-1">Karta raqami</label>
               <input
                 type="text"
+                inputMode="numeric"
+                maxLength={19}
                 value={cardNumberInput}
-                onChange={(e) => setCardNumberInput(e.target.value)}
+                onChange={(e) => setCardNumberInput(formatCardInput4x4(e.target.value))}
                 placeholder="8600 0000 0000 0000"
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-xs text-white font-mono focus:border-amber-500 focus:outline-none"
               />
@@ -1429,9 +1454,10 @@ export default function AdminPanel({
               <label className="block text-[11px] font-semibold text-zinc-400 mb-1">Yangi parol</label>
               <input
                 type="password"
+                autoComplete="new-password"
                 value={newAdminPass}
                 onChange={(e) => setNewAdminPass(e.target.value)}
-                placeholder="Yangi parolni kiriting"
+                placeholder="Bo'sh qoldiring agar o'zgartirmasangiz"
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-xs text-white focus:border-amber-500 focus:outline-none"
               />
             </div>
@@ -1439,6 +1465,7 @@ export default function AdminPanel({
               <label className="block text-[11px] font-semibold text-zinc-400 mb-1">Parolni tasdiqlash</label>
               <input
                 type="password"
+                autoComplete="new-password"
                 value={confirmAdminPass}
                 onChange={(e) => setConfirmAdminPass(e.target.value)}
                 placeholder="Yangi parolni qayta kiriting"
@@ -1447,12 +1474,32 @@ export default function AdminPanel({
             </div>
           </div>
 
+          {feedback && (
+            <div
+              className={`flex items-center justify-between gap-2 px-4 py-3 rounded-2xl border text-xs font-bold ${
+                feedback.type === 'success'
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                  : 'bg-red-500/15 border-red-500/40 text-red-300'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                {feedback.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                )}
+                {feedback.text}
+              </span>
+            </div>
+          )}
+
           <button
-            disabled={saving}
+            type="button"
             onClick={handleSaveSystemSettings}
-            className="w-full py-3.5 bg-gradient-to-r from-amber-500 to-amber-300 text-black font-black text-xs rounded-xl shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2 hover:opacity-95 transition-opacity"
+            className="w-full py-3.5 bg-gradient-to-r from-amber-500 to-amber-300 text-black font-black text-xs rounded-xl shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2 hover:opacity-95 active:scale-[0.99] transition-all cursor-pointer"
           >
-            <Shield className="w-4 h-4" /> Sozlamalarni saqlash
+            <Shield className="w-4 h-4" />
+            <span>{saving ? 'Saqlanmoqda...' : 'Sozlamalarni saqlash'}</span>
           </button>
         </div>
       )}

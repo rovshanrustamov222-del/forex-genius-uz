@@ -65,6 +65,7 @@ export interface AppSettings {
   card_number: string;
   card_owner: string;
   payment_telegram: string;
+  telegram_username?: string;
   telegram_verification: boolean;
   broadcast: BroadcastMessage | null;
 }
@@ -99,6 +100,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   card_number: '',
   card_owner: '',
   payment_telegram: '@Misterio9193',
+  telegram_username: '@Misterio9193',
   telegram_verification: true,
   broadcast: null,
 };
@@ -240,6 +242,13 @@ export async function fetchSettings(): Promise<{ settings: AppSettings; serverCo
         .maybeSingle();
 
       if (!error && data) {
+        const resolvedTelegram =
+          data.telegram_username !== undefined && data.telegram_username !== null && String(data.telegram_username).trim()
+            ? String(data.telegram_username).trim()
+            : data.payment_telegram !== undefined && data.payment_telegram !== null && String(data.payment_telegram).trim()
+            ? String(data.payment_telegram).trim()
+            : mergedLocal.telegram_username || mergedLocal.payment_telegram || '@Misterio9193';
+
         const remote: AppSettings = {
           ...mergedLocal,
           id: Number(data.id ?? 1),
@@ -263,10 +272,8 @@ export async function fetchSettings(): Promise<{ settings: AppSettings; serverCo
             data.card_owner !== undefined && data.card_owner !== null
               ? String(data.card_owner)
               : mergedLocal.card_owner || '',
-          payment_telegram:
-            data.payment_telegram !== undefined && data.payment_telegram !== null && String(data.payment_telegram).trim()
-              ? String(data.payment_telegram).trim()
-              : mergedLocal.payment_telegram || '@Misterio9193',
+          payment_telegram: resolvedTelegram,
+          telegram_username: resolvedTelegram,
           telegram_verification:
             data.telegram_verification !== undefined && data.telegram_verification !== null
               ? Boolean(data.telegram_verification)
@@ -287,13 +294,22 @@ export async function fetchSettings(): Promise<{ settings: AppSettings; serverCo
   return { settings: mergedLocal, serverConnected: false };
 }
 
-// Update forex_settings id=1
-export async function saveSettings(partial: Partial<AppSettings>): Promise<{ settings: AppSettings; serverConnected: boolean }> {
+// Update / upsert forex_settings id=1
+export async function saveSettings(
+  partial: Partial<AppSettings>
+): Promise<{ settings: AppSettings; serverConnected: boolean; error?: string }> {
   const current = readLocalJson<Partial<AppSettings>>(LS_SETTINGS_KEY, {});
+  const resolvedTg =
+    (partial.telegram_username ?? partial.payment_telegram ?? current.telegram_username ?? current.payment_telegram ?? '@Misterio9193').trim() ||
+    '@Misterio9193';
+
   const next: AppSettings = {
     ...DEFAULT_SETTINGS,
     ...current,
     ...partial,
+    id: 1,
+    payment_telegram: resolvedTg,
+    telegram_username: resolvedTg,
   };
   writeLocalJson(LS_SETTINGS_KEY, next);
   if (partial.broadcast !== undefined) {
@@ -301,54 +317,70 @@ export async function saveSettings(partial: Partial<AppSettings>): Promise<{ set
   }
 
   let serverConnected = false;
-  if (supabase) {
-    try {
-      const basePayload = {
-        vip_1oy: parseIntPrice(next.vip_1oy, 99000),
-        vip_3oy: parseIntPrice(next.vip_3oy, 249000),
-        vip_1yil: parseIntPrice(next.vip_1yil, 799000),
-        free_limit: Number(next.free_limit) || 3,
-        robot_name: next.robot_name,
-        maintenance: Boolean(next.maintenance),
-      };
-      const extendedPayload = {
-        ...basePayload,
-        card_number: next.card_number || '',
-        card_owner: next.card_owner || '',
-        payment_telegram: (next.payment_telegram || '@Misterio9193').trim(),
-        telegram_verification: Boolean(next.telegram_verification),
-      };
+  let lastError: string | undefined;
 
-      const { error } = await supabase
-        .from('forex_settings')
-        .update(extendedPayload)
-        .eq('id', 1);
-
-      if (!error) {
-        serverConnected = true;
-      } else {
-        // Fallback to base columns if card_number/card_owner/payment_telegram are not yet added in forex_settings
-        const { error: baseErr } = await supabase
-          .from('forex_settings')
-          .update(basePayload)
-          .eq('id', 1);
-
-        if (!baseErr) {
-          serverConnected = true;
-        } else {
-          // If row id=1 does not exist yet, insert it
-          const { error: insErr } = await supabase
-            .from('forex_settings')
-            .insert([{ id: 1, ...basePayload }]);
-          if (!insErr) serverConnected = true;
-        }
-      }
-    } catch {
-      serverConnected = false;
-    }
+  if (!supabase) {
+    return { settings: next, serverConnected: false, error: 'Supabase ulanmagan' };
   }
 
-  return { settings: next, serverConnected };
+  try {
+    const basePayload = {
+      id: 1,
+      vip_1oy: parseIntPrice(next.vip_1oy, 99000),
+      vip_3oy: parseIntPrice(next.vip_3oy, 249000),
+      vip_1yil: parseIntPrice(next.vip_1yil, 799000),
+      free_limit: Number(next.free_limit) || 3,
+      robot_name: next.robot_name,
+      maintenance: Boolean(next.maintenance),
+    };
+
+    const cardFields = {
+      card_number: (next.card_number || '').trim(),
+      card_owner: (next.card_owner || '').trim(),
+    };
+
+    const candidates: Array<Record<string, any>> = [
+      {
+        ...basePayload,
+        ...cardFields,
+        telegram_username: resolvedTg,
+        payment_telegram: resolvedTg,
+        telegram_verification: Boolean(next.telegram_verification),
+      },
+      {
+        ...basePayload,
+        ...cardFields,
+        telegram_username: resolvedTg,
+      },
+      {
+        ...basePayload,
+        ...cardFields,
+        payment_telegram: resolvedTg,
+      },
+      {
+        id: 1,
+        ...cardFields,
+        telegram_username: resolvedTg,
+      },
+    ];
+
+    for (const payload of candidates) {
+      const { error } = await supabase
+        .from('forex_settings')
+        .upsert(payload, { onConflict: 'id' });
+      if (!error) {
+        serverConnected = true;
+        lastError = undefined;
+        break;
+      }
+      lastError = error.message || 'Saqlashda xatolik';
+    }
+  } catch (err: any) {
+    serverConnected = false;
+    lastError = err?.message ? String(err.message) : 'Tarmoq xatosi';
+  }
+
+  return { settings: next, serverConnected, error: serverConnected ? undefined : lastError };
 }
 
 // 2. Register into forex_users {phone, password, name, telegram}

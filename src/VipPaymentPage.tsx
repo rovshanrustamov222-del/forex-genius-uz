@@ -104,7 +104,9 @@ export default function VipPaymentPage({
 
   const cardNumber = (settings.card_number || '').trim();
   const cardOwner = (settings.card_owner || '').trim();
-  const tgHandle = normalizeTelegramHandle(settings.payment_telegram || '@Misterio9193');
+  const tgHandle = normalizeTelegramHandle(
+    settings.telegram_username || settings.payment_telegram || '@Misterio9193'
+  );
 
   const prefilledText = selectedTariff
     ? `Salom, FOREX GENIUS UZ VIP sotib oldim. Tarif: ${selectedTariff.key}, Summa: ${selectedTariff.priceNumeric}, Telefonim: ${userPhone || 'kiritilmagan'}`
