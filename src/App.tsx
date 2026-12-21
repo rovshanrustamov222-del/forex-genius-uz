@@ -2474,6 +2474,14 @@ export default function App() {
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingPrices ? 'animate-spin' : ''}`} />
                   </button>
+                  <a
+                    href="https://t.me/FOREXGENIUSUZ"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1 rounded-lg bg-gradient-to-r from-purple-950/80 to-zinc-900 border border-amber-500/40 hover:border-amber-400 text-amber-300 text-[11px] font-extrabold inline-flex items-center gap-1 transition-colors"
+                  >
+                    📢 Kanal
+                  </a>
                 </div>
                 <div className="flex items-center gap-1.5 text-[10px]">
                   {liveStatus === 'success' || tickers.some((t) => t.price !== null) ? (
@@ -3975,6 +3983,14 @@ export default function App() {
                 className="w-full py-3 bg-gradient-to-r from-amber-500 to-amber-300 text-black font-black text-xs rounded-xl shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2 hover:opacity-95 transition-opacity"
               >
                 <Send className="w-4 h-4" /> BOTGA OTISH
+              </a>
+              <a
+                href="https://t.me/FOREXGENIUSUZ"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-3 bg-purple-950/50 hover:bg-purple-900/60 border border-amber-500/40 text-amber-300 font-black text-xs rounded-xl flex items-center justify-center gap-2 transition-colors"
+              >
+                <Megaphone className="w-4 h-4" /> KANALGA OTISH
               </a>
             </div>
 
