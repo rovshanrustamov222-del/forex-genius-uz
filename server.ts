@@ -1225,6 +1225,456 @@ Return ONLY raw valid JSON (no markdown, no extra text):
     }
   });
 
+  // ================= TELEGRAM BOT SERVER-SIDE SEND (VIP + ADMIN ONLY) =================
+  const SUPABASE_PROJECT_URL = (
+    process.env.SUPABASE_URL || 'https://ytnkqvbvcedmfoiqlchg.supabase.co'
+  ).replace(/\/+$/, '');
+  const SUPABASE_KEY =
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    'sb_publishable_VESKAwPOKau9LKPmdR7vew_wF3w7dQ6';
+  const ADMIN_TELEGRAM_CHAT_ID = (process.env.ADMIN_TELEGRAM_CHAT_ID || '').trim();
+
+  // In-memory runtime fallback if TELEGRAM_BOT_TOKEN env secret is not set yet
+  let runtimeTelegramBotToken = '';
+
+  function getActiveTelegramBotToken(): { token: string; source: 'env' | 'runtime' | 'none' } {
+    const envToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+    if (envToken) return { token: envToken, source: 'env' };
+    if (runtimeTelegramBotToken) return { token: runtimeTelegramBotToken, source: 'runtime' };
+    return { token: '', source: 'none' };
+  }
+
+  function isValidTelegramTokenFormat(token: string): boolean {
+    return /^\d{5,}:[A-Za-z0-9_-]{20,}$/.test(token.trim());
+  }
+
+  function isTelegramVipActiveServer(
+    sub: {
+      chat_id?: string | number | null;
+      telegram_chat_id?: string | number | null;
+      is_vip?: boolean | null;
+      vip_until?: string | null;
+      is_admin?: boolean | null;
+    },
+    nowMs = Date.now()
+  ): boolean {
+    const chatIdStr = String(sub.telegram_chat_id ?? sub.chat_id ?? '').trim();
+    if (!chatIdStr) return false;
+    if (ADMIN_TELEGRAM_CHAT_ID && chatIdStr === ADMIN_TELEGRAM_CHAT_ID) return true;
+    if (sub.is_admin === true) return true;
+    if (sub.is_vip !== true) return false;
+    if (!sub.vip_until) return false;
+    const expiresAt = new Date(sub.vip_until).getTime();
+    return !Number.isNaN(expiresAt) && expiresAt > nowMs;
+  }
+
+  function isSameOriginRequest(req: express.Request): boolean {
+    const origin = req.headers.origin;
+    if (!origin) return true;
+    try {
+      const originHost = new URL(origin).host;
+      const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      return Boolean(expectedHost && originHost === expectedHost);
+    } catch {
+      return false;
+    }
+  }
+
+  async function verifyTelegramTokenWithApi(token: string): Promise<{
+    ok: boolean;
+    botUsername?: string;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${token}/getMe`, {
+        signal: AbortSignal.timeout(8000),
+      });
+      const data: any = await res.json().catch(() => null);
+      if (res.ok && data?.ok === true) {
+        return {
+          ok: true,
+          botUsername: typeof data?.result?.username === 'string' ? data.result.username : undefined,
+        };
+      }
+      return {
+        ok: false,
+        error: data?.description ? String(data.description) : `Telegram HTTP ${res.status}`,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        error: err?.message ? String(err.message) : 'Telegram API ulanish xatosi',
+      };
+    }
+  }
+
+  const SENDER_VERSION = 'VIP-ONLY v2';
+
+  interface TelegramSendLog {
+    senderVersion: string;
+    lastSendTime: string | null;
+    source: 'test' | 'razgon' | 'warning' | null;
+    total: number;
+    vipEligible: number;
+    sent: number;
+    failed: number;
+    blocked: number;
+    blockedChatIds: string[];
+    telegramResponse: string | null;
+  }
+
+  let lastSendLog: TelegramSendLog = {
+    senderVersion: SENDER_VERSION,
+    lastSendTime: null,
+    source: null,
+    total: 0,
+    vipEligible: 0,
+    sent: 0,
+    failed: 0,
+    blocked: 0,
+    blockedChatIds: [],
+    telegramResponse: null,
+  };
+
+  /**
+   * SINGLE unified Telegram sender used by BOTH Test button and real RAZGON signals.
+   * Strict rule: is_admin === true OR (is_vip === true AND vip_until > now()).
+   * Non-VIP and expired VIP subscribers are skipped and logged as "BLOCKED non-VIP <chat_id>".
+   */
+  async function sendTelegramVipOnly(
+    requestedText: string,
+    source: 'test' | 'razgon' | 'warning' = 'razgon'
+  ) {
+    const nowIso = new Date().toISOString();
+
+    let subscribers: Array<{
+      chat_id?: string | number | null;
+      telegram_chat_id?: string | number | null;
+      username?: string | null;
+      first_name?: string | null;
+      is_vip?: boolean | null;
+      vip_until?: string | null;
+      is_admin?: boolean | null;
+    }> = [];
+
+    try {
+      const dbRes = await fetch(
+        `${SUPABASE_PROJECT_URL}/rest/v1/telegram_subscribers?select=chat_id,telegram_chat_id,username,first_name,is_vip,vip_until,is_admin`,
+        {
+          headers: {
+            apikey: SUPABASE_KEY,
+            Authorization: `Bearer ${SUPABASE_KEY}`,
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(8000),
+        }
+      );
+      if (!dbRes.ok) {
+        const errBody = await dbRes.text().catch(() => '');
+        const errMsg = `Supabase xatosi (${dbRes.status}): ${errBody || 'unknown'}`;
+        lastSendLog = {
+          senderVersion: SENDER_VERSION,
+          lastSendTime: nowIso,
+          source,
+          total: 0,
+          vipEligible: 0,
+          sent: 0,
+          failed: 0,
+          blocked: 0,
+          blockedChatIds: [],
+          telegramResponse: errMsg,
+        };
+        return {
+          status: 502,
+          body: {
+            ok: false,
+            senderVersion: SENDER_VERSION,
+            lastSendTime: nowIso,
+            total: 0,
+            vipEligible: 0,
+            blocked: 0,
+            sent: 0,
+            failed: 0,
+            telegramResponse: errMsg,
+            error: errMsg,
+            lastSendLog,
+            results: [],
+          },
+        };
+      }
+      const parsed = await dbRes.json();
+      subscribers = Array.isArray(parsed) ? parsed : [];
+    } catch (err: any) {
+      const errMsg = `Supabase ulanish xatosi: ${err?.message || String(err)}`;
+      lastSendLog = {
+        senderVersion: SENDER_VERSION,
+        lastSendTime: nowIso,
+        source,
+        total: 0,
+        vipEligible: 0,
+        sent: 0,
+        failed: 0,
+        blocked: 0,
+        blockedChatIds: [],
+        telegramResponse: errMsg,
+      };
+      return {
+        status: 502,
+        body: {
+          ok: false,
+          senderVersion: SENDER_VERSION,
+          lastSendTime: nowIso,
+          total: 0,
+          vipEligible: 0,
+          blocked: 0,
+          sent: 0,
+          failed: 0,
+          telegramResponse: errMsg,
+          error: errMsg,
+          lastSendLog,
+          results: [],
+        },
+      };
+    }
+
+    const nowMs = Date.now();
+    const eligibleRecipients: Array<{ chatId: string; username: string | null }> = [];
+    const seenChatIds = new Set<string>();
+    const blockedChatIds: string[] = [];
+    let blocked = 0;
+
+    for (const sub of subscribers) {
+      const chatIdStr = String(sub.telegram_chat_id ?? sub.chat_id ?? '').trim();
+      if (!chatIdStr) continue;
+      if (!isTelegramVipActiveServer(sub, nowMs)) {
+        blocked++;
+        blockedChatIds.push(chatIdStr);
+        console.log(`BLOCKED non-VIP ${chatIdStr}`);
+        continue;
+      }
+      if (!seenChatIds.has(chatIdStr)) {
+        seenChatIds.add(chatIdStr);
+        eligibleRecipients.push({
+          chatId: chatIdStr,
+          username: sub.username ? String(sub.username) : null,
+        });
+      }
+    }
+
+    if (ADMIN_TELEGRAM_CHAT_ID && !seenChatIds.has(ADMIN_TELEGRAM_CHAT_ID)) {
+      seenChatIds.add(ADMIN_TELEGRAM_CHAT_ID);
+      eligibleRecipients.push({ chatId: ADMIN_TELEGRAM_CHAT_ID, username: 'admin' });
+    }
+
+    const total = subscribers.length;
+    const vipEligible = eligibleRecipients.length;
+
+    const { token } = getActiveTelegramBotToken();
+    if (!token) {
+      lastSendLog = {
+        senderVersion: SENDER_VERSION,
+        lastSendTime: nowIso,
+        source,
+        total,
+        vipEligible,
+        sent: 0,
+        failed: 0,
+        blocked,
+        blockedChatIds,
+        telegramResponse: "Bot token yo'q",
+      };
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          missingToken: true,
+          senderVersion: SENDER_VERSION,
+          lastSendTime: nowIso,
+          total,
+          vipEligible,
+          blocked,
+          sent: 0,
+          failed: 0,
+          telegramResponse: "Bot token yo'q",
+          error: "Bot token yo'q",
+          lastSendLog,
+          results: [],
+        },
+      };
+    }
+
+    const messageText =
+      requestedText.trim() ||
+      [
+        '🧪 TEST RAZGON SIGNAL (FOREX GENIUS UZ)',
+        'Bu sinov xabari faqat faol VIP va Admin foydalanuvchilarga yuborildi.',
+        `VIP + Admin: ${vipEligible} | Bloklangan (VIP emas): ${blocked}`,
+      ].join('\n');
+
+    const results: Array<{
+      chat_id: string;
+      username: string | null;
+      ok: boolean;
+      status: number;
+      description?: string;
+      message_id?: number;
+    }> = [];
+
+    let sent = 0;
+    let failed = 0;
+
+    for (const target of eligibleRecipients) {
+      try {
+        const tgRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: target.chatId,
+            text: messageText,
+          }),
+          signal: AbortSignal.timeout(10000),
+        });
+        const tgJson: any = await tgRes.json().catch(() => null);
+        if (tgRes.ok && tgJson?.ok === true) {
+          sent++;
+          results.push({
+            chat_id: target.chatId,
+            username: target.username,
+            ok: true,
+            status: tgRes.status,
+            message_id: tgJson?.result?.message_id,
+          });
+        } else {
+          failed++;
+          results.push({
+            chat_id: target.chatId,
+            username: target.username,
+            ok: false,
+            status: tgRes.status,
+            description: tgJson?.description ? String(tgJson.description) : `HTTP ${tgRes.status}`,
+          });
+        }
+      } catch (err: any) {
+        failed++;
+        results.push({
+          chat_id: target.chatId,
+          username: target.username,
+          ok: false,
+          status: 0,
+          description: err?.message ? String(err.message) : 'Telegram network error',
+        });
+      }
+    }
+
+    const firstFailure = results.find((r) => !r.ok);
+    const overallOk = vipEligible === 0 ? true : sent > 0 && failed === 0;
+    const telegramResponse = overallOk
+      ? 'ok=true'
+      : firstFailure?.description || 'Telegram yuborishda xatolik';
+
+    lastSendLog = {
+      senderVersion: SENDER_VERSION,
+      lastSendTime: nowIso,
+      source,
+      total,
+      vipEligible,
+      sent,
+      failed,
+      blocked,
+      blockedChatIds,
+      telegramResponse,
+    };
+
+    return {
+      status: overallOk ? 200 : 502,
+      body: {
+        ok: overallOk,
+        senderVersion: SENDER_VERSION,
+        lastSendTime: nowIso,
+        total,
+        vipEligible,
+        blocked,
+        sent,
+        failed,
+        telegramResponse,
+        results,
+        lastSendLog,
+        error: overallOk ? undefined : telegramResponse,
+      },
+    };
+  }
+
+  app.get('/api/telegram/status', async (_req, res) => {
+    const { token, source } = getActiveTelegramBotToken();
+    if (!token) {
+      return res.json({
+        configured: false,
+        source: 'none',
+        senderVersion: SENDER_VERSION,
+        lastSendLog,
+        error: "Bot token yo'q",
+      });
+    }
+    const check = await verifyTelegramTokenWithApi(token);
+    return res.json({
+      configured: check.ok,
+      source,
+      botUsername: check.botUsername,
+      senderVersion: SENDER_VERSION,
+      lastSendLog,
+      error: check.ok ? undefined : check.error,
+    });
+  });
+
+  app.post('/api/telegram/token', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      return res.status(403).json({ ok: false, error: 'Forbidden origin' });
+    }
+    const rawToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    if (!rawToken) {
+      return res.status(400).json({ ok: false, error: "Bot token bo'sh bo'lmasligi kerak" });
+    }
+    if (!isValidTelegramTokenFormat(rawToken)) {
+      return res.status(400).json({
+        ok: false,
+        error: "Bot token formati noto'g'ri (masalan: 123456789:AA...)",
+      });
+    }
+    const check = await verifyTelegramTokenWithApi(rawToken);
+    if (!check.ok) {
+      return res.status(400).json({
+        ok: false,
+        configured: false,
+        error: check.error || 'Telegram getMe xatosi',
+      });
+    }
+    runtimeTelegramBotToken = rawToken;
+    return res.json({
+      ok: true,
+      configured: true,
+      source: 'runtime',
+      botUsername: check.botUsername,
+      senderVersion: SENDER_VERSION,
+      lastSendLog,
+    });
+  });
+
+  // Single unified endpoint used by BOTH Test button and real RAZGON signals
+  app.post('/api/telegram/send', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      return res.status(403).json({ ok: false, error: 'Forbidden origin' });
+    }
+    const requestedText = String(req.body?.message ?? req.body?.text ?? '');
+    const source: 'test' | 'razgon' | 'warning' = req.body?.test
+      ? 'test'
+      : req.body?.source === 'warning'
+      ? 'warning'
+      : 'razgon';
+    const outcome = await sendTelegramVipOnly(requestedText, source);
+    return res.status(outcome.status).json(outcome.body);
+  });
+
   // Vite middleware for development
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

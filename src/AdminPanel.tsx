@@ -31,6 +31,8 @@ import {
   RazgonAlertRecord,
   BroadcastMessage,
   TelegramSubscriber,
+  TelegramBotStatusResult,
+  TelegramSendItemResult,
   fetchUsers,
   updateUserVip,
   toggleBlockUser,
@@ -43,6 +45,12 @@ import {
   updateAdminPassword,
   fetchTelegramSubscribers,
   updateTelegramSubscriberVip,
+  syncTelegramSubscriberVipByUsername,
+  getTelegramBotStatus,
+  saveTelegramBotToken,
+  sendTestSignalToVipOnly,
+  isTelegramVipActive,
+  isTelegramVipExpired,
   isEffectiveVip,
   formatPhoneDisplay,
 } from './supabaseClient';
@@ -117,8 +125,26 @@ export default function AdminPanel({
   const [signals, setSignals] = useState<StoredSignal[]>([]);
   const [payments, setPayments] = useState<RazgonAlertRecord[]>([]);
   const [telegramSubscribers, setTelegramSubscribers] = useState<TelegramSubscriber[]>([]);
+  const [hasVipUntilColumn, setHasVipUntilColumn] = useState(true);
   const [loadingTelegram, setLoadingTelegram] = useState(false);
   const [togglingChatId, setTogglingChatId] = useState<string | number | null>(null);
+  const [sendingTestSignal, setSendingTestSignal] = useState(false);
+  const [botStatus, setBotStatus] = useState<TelegramBotStatusResult | null>(null);
+  const [botTokenInput, setBotTokenInput] = useState('');
+  const [savingBotToken, setSavingBotToken] = useState(false);
+  const [showTokenEditor, setShowTokenEditor] = useState(false);
+  const [testSignalResult, setTestSignalResult] = useState<{
+    ok: boolean;
+    missingToken?: boolean;
+    total: number;
+    vipEligible: number;
+    sent: number;
+    failed?: number;
+    blocked: number;
+    telegramResponse?: string;
+    results?: TelegramSendItemResult[];
+    error?: string;
+  } | null>(null);
   const [loadingData, setLoadingData] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -193,6 +219,7 @@ export default function AdminPanel({
       const res = await fetchTelegramSubscribers();
       if (!res.error) {
         setTelegramSubscribers(res.subscribers);
+        setHasVipUntilColumn(res.hasVipUntilColumn);
         onServerStatusChange(res.serverConnected || serverConnected);
       } else {
         showToast('error', `Telegram obunachilarni yuklab bo'lmadi: ${res.error}`);
@@ -216,6 +243,7 @@ export default function AdminPanel({
       setPayments(payRes.payments);
       if (!tgRes.error) {
         setTelegramSubscribers(tgRes.subscribers);
+        setHasVipUntilColumn(tgRes.hasVipUntilColumn);
       }
       onServerStatusChange(
         usersRes.serverConnected ||
@@ -228,8 +256,17 @@ export default function AdminPanel({
     }
   };
 
+  const loadBotStatus = async () => {
+    const status = await getTelegramBotStatus();
+    setBotStatus(status);
+    if (!status.configured) {
+      setShowTokenEditor(true);
+    }
+  };
+
   useEffect(() => {
     loadAllAdminData();
+    loadBotStatus();
   }, []);
 
   const stats = useMemo(() => {
@@ -293,14 +330,22 @@ export default function AdminPanel({
     try {
       const res = await updateUserVip(phone, days);
       onServerStatusChange(res.serverConnected || serverConnected);
+      const isVip = days !== null && days > 0;
+      const vipDays = isVip ? days : 30;
+      const targetUser = users.find((u) => u.phone === phone);
+
+      if (targetUser?.telegram) {
+        await syncTelegramSubscriberVipByUsername(targetUser.telegram, isVip, vipDays);
+        await loadTelegramSubscribers();
+      }
+
       setUsers((prev) =>
         prev.map((u) => {
           if (u.phone !== phone) return u;
-          const isVip = days !== null && days > 0;
           return {
             ...u,
             is_vip: isVip,
-            vip_until: isVip ? new Date(Date.now() + days * 86400000).toISOString() : null,
+            vip_until: isVip ? new Date(Date.now() + vipDays * 86400000).toISOString() : null,
           };
         })
       );
@@ -492,6 +537,12 @@ export default function AdminPanel({
     try {
       const days = getTariffDays(req.pair);
       const vipRes = await updateUserVip(req.phone, days);
+      const matchedUser = users.find((u) => u.phone === req.phone);
+      const tgHandle = req.telegram || matchedUser?.telegram || '';
+      if (tgHandle) {
+        await syncTelegramSubscriberVipByUsername(tgHandle, true, days);
+        await loadTelegramSubscribers();
+      }
       const delRes = req.id !== undefined ? await deleteForexAlert(req.id) : { ok: true, serverConnected: false };
       onServerStatusChange(vipRes.serverConnected || delRes.serverConnected || serverConnected);
       setPayments((prev) => prev.filter((p) => String(p.id) !== String(req.id)));
@@ -525,20 +576,24 @@ export default function AdminPanel({
     }
   };
 
-  const handleToggleTelegramVip = async (sub: TelegramSubscriber) => {
-    const nextVip = !sub.is_vip;
+  const handleSetTelegramVip = async (sub: TelegramSubscriber, isVip: boolean, days = 30) => {
     setTogglingChatId(sub.chat_id);
     try {
-      const res = await updateTelegramSubscriberVip(sub.chat_id, nextVip);
+      const res = await updateTelegramSubscriberVip(sub.chat_id, isVip, days);
       if (!res.ok) {
         showToast('error', res.error || "Holatni yangilab bo'lmadi");
         return;
       }
+      if (res.missingVipUntilColumn) {
+        setHasVipUntilColumn(false);
+      }
       await loadTelegramSubscribers();
       showToast(
-        'success',
-        nextVip
-          ? `${sub.first_name || sub.chat_id} Telegram VIP qilindi`
+        res.missingVipUntilColumn ? 'error' : 'success',
+        res.missingVipUntilColumn
+          ? `is_vip yangilandi, lekin jadvalda vip_until ustuni yo'q!`
+          : isVip
+          ? `${sub.first_name || sub.chat_id} ga ${days} kunlik Telegram VIP berildi`
           : `${sub.first_name || sub.chat_id} Telegram VIP dan olindi`
       );
     } finally {
@@ -546,10 +601,86 @@ export default function AdminPanel({
     }
   };
 
-  const telegramVipCount = useMemo(
-    () => telegramSubscribers.filter((s) => Boolean(s.is_vip)).length,
-    [telegramSubscribers]
-  );
+  const handleSaveBotToken = async () => {
+    const cleaned = botTokenInput.trim();
+    if (!cleaned) {
+      showToast('error', "Bot token yo'q — tokenni kiriting");
+      return;
+    }
+    setSavingBotToken(true);
+    try {
+      const res = await saveTelegramBotToken(cleaned);
+      if (res.ok && res.configured) {
+        setBotStatus({
+          configured: true,
+          source: 'runtime',
+          botUsername: res.botUsername,
+          senderVersion: res.senderVersion || 'VIP-ONLY v2',
+          lastSendLog: res.lastSendLog,
+        });
+        setBotTokenInput('');
+        setShowTokenEditor(false);
+        showToast(
+          'success',
+          res.botUsername ? `Bot ulangan: @${res.botUsername}` : 'Bot token saqlandi ✅'
+        );
+      } else {
+        showToast('error', res.error || 'Bot token xato');
+      }
+    } finally {
+      setSavingBotToken(false);
+    }
+  };
+
+  const handleSendTestSignal = async () => {
+    setSendingTestSignal(true);
+    try {
+      const res = await sendTestSignalToVipOnly();
+      setTestSignalResult(res);
+      if (res.lastSendLog) {
+        setBotStatus((prev) => ({
+          configured: res.missingToken ? false : Boolean(prev?.configured),
+          source: res.missingToken ? 'none' : prev?.source || 'none',
+          botUsername: prev?.botUsername,
+          senderVersion: res.senderVersion || 'VIP-ONLY v2',
+          lastSendLog: res.lastSendLog,
+          error: res.missingToken ? "Bot token yo'q" : prev?.error,
+        }));
+      }
+      if (res.missingToken) {
+        setBotStatus((prev) => ({
+          configured: false,
+          source: 'none',
+          senderVersion: res.senderVersion || prev?.senderVersion || 'VIP-ONLY v2',
+          lastSendLog: res.lastSendLog || prev?.lastSendLog,
+          error: "Bot token yo'q",
+        }));
+        setShowTokenEditor(true);
+        showToast('error', "Bot token yo'q");
+      } else if (res.ok) {
+        showToast(
+          'success',
+          `Telegram ok=true • VIP+Admin: ${res.sent} • Bloklangan: ${res.blocked}`
+        );
+      } else {
+        showToast(
+          'error',
+          `Test xatolik (${res.vipEligible} VIP, ${res.blocked} bloklangan): ${res.telegramResponse || res.error || 'Server javob bermadi'}`
+        );
+      }
+    } finally {
+      setSendingTestSignal(false);
+    }
+  };
+
+  const telegramStats = useMemo(() => {
+    const nowMs = Date.now();
+    const total = telegramSubscribers.length;
+    const vipReceiving = telegramSubscribers.filter((s) => isTelegramVipActive(s, nowMs)).length;
+    const blocked = Math.max(0, total - vipReceiving);
+    const expired = telegramSubscribers.filter((s) => isTelegramVipExpired(s, nowMs)).length;
+    return { total, vipReceiving, blocked, expired };
+  }, [telegramSubscribers]);
 
   const navItems: Array<{ id: AdminSection; label: string; icon: React.ReactNode }> = [
     { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-3.5 h-3.5" /> },
@@ -708,6 +839,33 @@ export default function AdminPanel({
               </div>
               <span className="text-3xl font-black text-amber-400 font-mono">{stats.pendingPayments}</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setSection('telegram_vip')}
+              className="col-span-2 bg-zinc-900/90 border border-sky-500/35 hover:border-amber-400/50 rounded-2xl p-4 text-left space-y-2.5 transition-colors"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-sky-300 font-extrabold flex items-center gap-1.5">
+                  <Send className="w-3.5 h-3.5" /> Telegram Bot (@forexgeniusuz_bot)
+                </span>
+                <span className="text-[10px] text-amber-400 font-bold">Boshqarish →</span>
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-2">
+                  <span className="text-[10px] text-zinc-400 block">Jami bot</span>
+                  <span className="text-lg font-black text-white font-mono">{telegramStats.total}</span>
+                </div>
+                <div className="bg-zinc-950 border border-emerald-500/30 rounded-xl p-2">
+                  <span className="text-[10px] text-emerald-300 block">VIP faol</span>
+                  <span className="text-lg font-black text-emerald-400 font-mono">{telegramStats.vipReceiving}</span>
+                </div>
+                <div className="bg-zinc-950 border border-red-500/30 rounded-xl p-2">
+                  <span className="text-[10px] text-red-300 block">Bloklangan</span>
+                  <span className="text-lg font-black text-red-400 font-mono">{telegramStats.blocked}</span>
+                </div>
+              </div>
+            </button>
           </div>
 
           {/* 7-day Activity Bar Chart */}
@@ -838,11 +996,14 @@ export default function AdminPanel({
           <div className="bg-gradient-to-br from-zinc-900 via-purple-950/25 to-zinc-950 border border-amber-500/30 rounded-3xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-extrabold text-amber-400 flex items-center gap-2">
-                <Send className="w-4 h-4" /> Telegram VIP
+                <Send className="w-4 h-4" /> Telegram VIP (@forexgeniusuz_bot)
               </h3>
               <button
                 type="button"
-                onClick={loadTelegramSubscribers}
+                onClick={() => {
+                  loadTelegramSubscribers();
+                  loadBotStatus();
+                }}
                 disabled={loadingTelegram}
                 className="px-3 py-1.5 rounded-xl bg-zinc-950 border border-amber-500/30 hover:border-amber-400 text-[11px] font-bold text-amber-300 flex items-center gap-1.5 transition-colors disabled:opacity-50"
               >
@@ -851,13 +1012,202 @@ export default function AdminPanel({
               </button>
             </div>
 
-            <div className="bg-zinc-950/90 border border-zinc-800 rounded-2xl px-4 py-2.5 flex items-center justify-between text-xs font-bold">
-              <span className="text-zinc-200">
-                Jami: <strong className="text-white font-mono">{telegramSubscribers.length}</strong>, VIP:{' '}
-                <strong className="text-amber-400 font-mono">{telegramVipCount}</strong>
-              </span>
-              <span className="text-[10px] text-purple-300 font-semibold">telegram_subscribers</span>
+            {/* Sender Version Log (VIP-ONLY v2) */}
+            <div className="bg-zinc-950/90 border border-purple-500/35 rounded-2xl px-3.5 py-2.5 text-[11px] space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-zinc-400 font-semibold">Sender versiya</span>
+                <span className="font-mono font-black text-amber-300">
+                  {botStatus?.senderVersion || botStatus?.lastSendLog?.senderVersion || 'VIP-ONLY v2'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-zinc-400 font-semibold">Oxirgi yuborish</span>
+                <span className="font-mono text-zinc-200">
+                  {botStatus?.lastSendLog?.lastSendTime
+                    ? new Date(botStatus.lastSendLog.lastSendTime).toLocaleString('uz-UZ')
+                    : 'Hali yuborilmagan'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-emerald-400 font-bold">
+                  Yuborilgan: {botStatus?.lastSendLog?.sent ?? 0}
+                </span>
+                <span className="text-red-400 font-bold">
+                  Bloklangan: {botStatus?.lastSendLog?.blocked ?? telegramStats.blocked}
+                </span>
+              </div>
             </div>
+
+            {/* 3 required bot signal stats */}
+            <div className="grid grid-cols-3 gap-2">
+              <div className="bg-zinc-950/90 border border-zinc-800 rounded-2xl p-3 text-center">
+                <span className="text-[10px] text-zinc-400 font-semibold block leading-tight">
+                  Jami bot foydalanuvchilari
+                </span>
+                <span className="text-xl font-black text-white font-mono mt-1 block">
+                  {telegramStats.total}
+                </span>
+              </div>
+              <div className="bg-zinc-950/90 border border-emerald-500/35 rounded-2xl p-3 text-center">
+                <span className="text-[10px] text-emerald-300 font-semibold block leading-tight">
+                  Signal olayotgan VIP
+                </span>
+                <span className="text-xl font-black text-emerald-400 font-mono mt-1 block">
+                  {telegramStats.vipReceiving}
+                </span>
+              </div>
+              <div className="bg-zinc-950/90 border border-red-500/35 rounded-2xl p-3 text-center">
+                <span className="text-[10px] text-red-300 font-semibold block leading-tight">
+                  Bloklangan (VIP emas)
+                </span>
+                <span className="text-xl font-black text-red-400 font-mono mt-1 block">
+                  {telegramStats.blocked}
+                </span>
+              </div>
+            </div>
+
+            {/* Server Bot Token status & setup */}
+            {botStatus && !botStatus.configured ? (
+              <div className="bg-red-950/40 border border-red-500/40 rounded-2xl p-3 space-y-2.5">
+                <div className="flex items-center gap-2 text-xs font-extrabold text-red-300">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>Bot token yo&apos;q</span>
+                </div>
+                {botStatus.error && botStatus.error !== "Bot token yo'q" && (
+                  <p className="text-[10px] font-mono text-red-200/80 break-all">{botStatus.error}</p>
+                )}
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    value={botTokenInput}
+                    onChange={(e) => setBotTokenInput(e.target.value)}
+                    placeholder="123456789:AA..."
+                    autoComplete="off"
+                    className="flex-1 min-w-0 bg-black/70 border border-zinc-700 focus:border-amber-400 rounded-xl px-3 py-2 text-xs font-mono text-white outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveBotToken}
+                    disabled={savingBotToken}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs shrink-0 disabled:opacity-50"
+                  >
+                    {savingBotToken ? '...' : 'Saqlash'}
+                  </button>
+                </div>
+              </div>
+            ) : botStatus?.configured ? (
+              <div className="bg-emerald-950/30 border border-emerald-500/30 rounded-2xl px-3 py-2 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-emerald-300 font-bold flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Bot ulangan{botStatus.botUsername ? ` (@${botStatus.botUsername})` : ''}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowTokenEditor((v) => !v)}
+                    className="text-[10px] font-bold text-amber-300 hover:text-amber-200"
+                  >
+                    {showTokenEditor ? 'Yopish' : 'Yangilash'}
+                  </button>
+                </div>
+                {showTokenEditor && (
+                  <div className="flex gap-2">
+                    <input
+                      type="password"
+                      value={botTokenInput}
+                      onChange={(e) => setBotTokenInput(e.target.value)}
+                      placeholder="Yangi bot token..."
+                      autoComplete="off"
+                      className="flex-1 min-w-0 bg-black/70 border border-zinc-700 focus:border-amber-400 rounded-xl px-3 py-2 text-xs font-mono text-white outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSaveBotToken}
+                      disabled={savingBotToken}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs shrink-0 disabled:opacity-50"
+                    >
+                      {savingBotToken ? '...' : 'Saqlash'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={handleSendTestSignal}
+              disabled={sendingTestSignal || loadingTelegram}
+              className="w-full py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-300 text-black font-black text-xs flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 hover:opacity-95 transition-opacity disabled:opacity-50"
+            >
+              <Send className={`w-4 h-4 ${sendingTestSignal ? 'animate-pulse' : ''}`} />
+              <span>{sendingTestSignal ? 'Yuborilmoqda...' : 'Test signal yuborish'}</span>
+            </button>
+
+            {testSignalResult && (
+              <div
+                className={`rounded-2xl p-3 border text-[11px] font-bold space-y-1.5 ${
+                  testSignalResult.ok
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                    : 'bg-red-500/10 border-red-500/40 text-red-200'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span>Jami: {testSignalResult.total}</span>
+                  <span className="text-emerald-400">
+                    VIP+Admin: {testSignalResult.ok ? testSignalResult.sent : testSignalResult.vipEligible}
+                  </span>
+                  <span className="text-red-400">Bloklangan: {testSignalResult.blocked}</span>
+                </div>
+                <div className="text-[10px] font-mono break-all">
+                  Telegram: {testSignalResult.ok ? 'ok=true' : (testSignalResult.telegramResponse || testSignalResult.error || 'xatolik')}
+                </div>
+                {Array.isArray(testSignalResult.results) && testSignalResult.results.length > 0 && (
+                  <div className="pt-1 border-t border-white/10 space-y-0.5 text-[10px] font-mono">
+                    {testSignalResult.results.map((item) => (
+                      <div key={item.chat_id} className="flex items-center justify-between gap-2">
+                        <span className="text-zinc-300 truncate">
+                          {item.username ? `@${item.username}` : item.chat_id}
+                        </span>
+                        <span className={item.ok ? 'text-emerald-400' : 'text-red-400'}>
+                          {item.ok ? 'ok=true' : item.description || `HTTP ${item.status}`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="bg-zinc-950/80 border border-amber-500/20 rounded-2xl px-3.5 py-2 text-[11px] text-zinc-300 flex items-center justify-between gap-2">
+              <span>
+                Qoida: <strong className="text-emerald-400">is_vip = true</strong> va{' '}
+                <strong className="text-amber-300">vip_until &gt; now()</strong> (Admin cheksiz).
+              </span>
+              {telegramStats.expired > 0 && (
+                <span className="text-red-400 font-bold shrink-0">
+                  Muddati tugagan: {telegramStats.expired}
+                </span>
+              )}
+            </div>
+
+            {!hasVipUntilColumn && (
+              <div className="bg-red-950/40 border border-red-500/40 rounded-2xl p-3 space-y-1.5 text-[11px] text-red-200">
+                <div className="font-extrabold flex items-center gap-1.5 text-red-300">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>Supabase jadvalida vip_until ustuni topilmadi</span>
+                </div>
+                <p className="text-zinc-300">
+                  VIP muddatini avtomatik tekshirish uchun Supabase SQL Editor&apos;da quyidagi kodni ishga tushiring:
+                </p>
+                <pre className="bg-black/70 border border-zinc-800 rounded-xl p-2 text-[10px] font-mono text-amber-300 overflow-x-auto">
+{`ALTER TABLE public.telegram_subscribers
+  ADD COLUMN IF NOT EXISTS vip_until timestamptz,
+  ADD COLUMN IF NOT EXISTS is_admin boolean NOT NULL DEFAULT false;`}
+                </pre>
+              </div>
+            )}
 
             {telegramSubscribers.length === 0 ? (
               <div className="bg-zinc-950 border border-zinc-800 rounded-2xl p-6 text-center text-xs text-zinc-400">
@@ -868,46 +1218,100 @@ export default function AdminPanel({
                 {telegramSubscribers.map((sub) => {
                   const cleanUsername = sub.username ? String(sub.username).replace(/^@+/, '').trim() : '';
                   const isBusy = togglingChatId === sub.chat_id;
+                  const vipActive = isTelegramVipActive(sub);
+                  const vipExpired = isTelegramVipExpired(sub);
+                  const missingExpiry = !sub.is_admin && sub.is_vip && !sub.vip_until;
+
                   return (
                     <div
                       key={String(sub.chat_id)}
-                      className="bg-zinc-950 border border-zinc-800 hover:border-amber-500/30 rounded-2xl p-3.5 flex items-center justify-between gap-3 transition-colors"
+                      className="bg-zinc-950 border border-zinc-800 hover:border-amber-500/30 rounded-2xl p-3.5 space-y-2.5 transition-colors"
                     >
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-bold text-white truncate">
-                            {sub.first_name || 'Foydalanuvchi'}
-                          </span>
-                          <span
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-black border ${
-                              sub.is_vip
-                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                                : 'bg-zinc-800 text-zinc-400 border-zinc-700'
-                            }`}
-                          >
-                            {sub.is_vip ? 'VIP' : 'ODDIY'}
-                          </span>
-                        </div>
-                        <div className="text-xs text-sky-400 font-semibold truncate">
-                          {cleanUsername ? `@${cleanUsername}` : "Username yo'q"}
-                        </div>
-                        <div className="text-[11px] font-mono text-zinc-400">
-                          chat_id: {String(sub.chat_id)}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-bold text-white truncate">
+                              {sub.first_name || 'Foydalanuvchi'}
+                            </span>
+                            {sub.is_admin ? (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-black border bg-purple-500/20 text-purple-300 border-purple-500/40">
+                                ADMIN • CHEKSIZ
+                              </span>
+                            ) : vipActive ? (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-black border bg-emerald-500/20 text-emerald-300 border-emerald-500/40">
+                                VIP FAOL
+                              </span>
+                            ) : vipExpired ? (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-black border bg-red-500/20 text-red-300 border-red-500/40">
+                                MUDDATI TUGAGAN
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-black border bg-zinc-800 text-red-300 border-red-500/30">
+                                BLOKLANGAN
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-sky-400 font-semibold truncate">
+                            {cleanUsername ? `@${cleanUsername}` : "Username yo'q"}
+                          </div>
+                          <div className="text-[11px] font-mono text-zinc-400">
+                            chat_id: {String(sub.chat_id)}
+                          </div>
+                          {!sub.is_admin && sub.vip_until && (
+                            <div
+                              className={`text-[10px] font-mono ${
+                                vipExpired ? 'text-red-400' : 'text-amber-300'
+                              }`}
+                            >
+                              VIP muddati: {formatShortDate(sub.vip_until)}
+                            </div>
+                          )}
+                          {missingExpiry && (
+                            <div className="text-[10px] text-amber-400">
+                              vip_until kiritilmagan — signal yuborilmaydi
+                            </div>
+                          )}
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        disabled={isBusy || loadingTelegram}
-                        onClick={() => handleToggleTelegramVip(sub)}
-                        className={`shrink-0 px-3.5 py-2 rounded-xl text-[11px] font-black transition-all disabled:opacity-50 ${
-                          sub.is_vip
-                            ? 'bg-red-600 hover:bg-red-500 text-white shadow-lg shadow-red-600/20'
-                            : 'bg-emerald-500 hover:bg-emerald-400 text-black shadow-lg shadow-emerald-500/20'
-                        }`}
-                      >
-                        {isBusy ? 'Kuting...' : sub.is_vip ? 'VIP DAN OLISH' : 'VIP QILISH'}
-                      </button>
+                      {!sub.is_admin && (
+                        <div className="flex flex-wrap gap-1.5 pt-2 border-t border-zinc-900">
+                          <button
+                            type="button"
+                            disabled={isBusy || loadingTelegram}
+                            onClick={() => handleSetTelegramVip(sub, true, 30)}
+                            className="px-3 py-1.5 rounded-xl text-[11px] font-black bg-emerald-500 hover:bg-emerald-400 text-black transition-all disabled:opacity-50"
+                          >
+                            {isBusy ? 'Kuting...' : vipActive ? '+30 kun' : 'VIP QILISH (1 oy)'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy || loadingTelegram}
+                            onClick={() => handleSetTelegramVip(sub, true, 90)}
+                            className="px-2.5 py-1.5 rounded-xl text-[10px] font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 transition-all disabled:opacity-50"
+                          >
+                            3 oy
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy || loadingTelegram}
+                            onClick={() => handleSetTelegramVip(sub, true, 365)}
+                            className="px-2.5 py-1.5 rounded-xl text-[10px] font-bold bg-purple-500/20 hover:bg-purple-500/30 text-purple-300 border border-purple-500/40 transition-all disabled:opacity-50"
+                          >
+                            1 yil
+                          </button>
+                          {(sub.is_vip || vipActive || vipExpired) && (
+                            <button
+                              type="button"
+                              disabled={isBusy || loadingTelegram}
+                              onClick={() => handleSetTelegramVip(sub, false)}
+                              className="px-3 py-1.5 rounded-xl text-[11px] font-black bg-red-600 hover:bg-red-500 text-white transition-all disabled:opacity-50"
+                            >
+                              {isBusy ? 'Kuting...' : 'VIP DAN OLISH'}
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}

@@ -1562,42 +1562,86 @@ export async function registerGoogleUser(params: {
 // 9. Telegram VIP subscribers management (table: telegram_subscribers)
 export interface TelegramSubscriber {
   chat_id: string | number;
+  telegram_chat_id?: string | number | null;
   username?: string | null;
   first_name?: string | null;
   is_vip: boolean;
+  vip_until?: string | null;
+  is_admin?: boolean;
   created_at?: string;
+}
+
+export function isTelegramVipExpired(sub: Partial<TelegramSubscriber>, nowMs = Date.now()): boolean {
+  if (sub.is_admin) return false;
+  if (!sub.vip_until) return false;
+  const ts = new Date(sub.vip_until).getTime();
+  if (Number.isNaN(ts)) return false;
+  return ts <= nowMs;
+}
+
+/**
+ * STRICT Telegram signal eligibility rule:
+ * - Admin always receives signals unlimited.
+ * - Everyone else MUST have is_vip === true AND vip_until > now().
+ */
+export function isTelegramVipActive(sub: Partial<TelegramSubscriber>, nowMs = Date.now()): boolean {
+  if (sub.is_admin) return true;
+  if (!sub.is_vip) return false;
+  if (!sub.vip_until) return false;
+  const ts = new Date(sub.vip_until).getTime();
+  if (Number.isNaN(ts)) return false;
+  return ts > nowMs;
 }
 
 export async function fetchTelegramSubscribers(): Promise<{
   subscribers: TelegramSubscriber[];
   serverConnected: boolean;
+  hasVipUntilColumn: boolean;
   error?: string;
 }> {
   if (!supabase) {
-    return { subscribers: [], serverConnected: false, error: 'Supabase ulanmagan' };
+    return {
+      subscribers: [],
+      serverConnected: false,
+      hasVipUntilColumn: true,
+      error: 'Supabase ulanmagan',
+    };
   }
   try {
     const { data, error } = await supabase
       .from('telegram_subscribers')
-      .select('chat_id, username, first_name, is_vip, created_at')
+      .select('*')
       .order('created_at', { ascending: false });
 
     if (error) {
-      return { subscribers: [], serverConnected: false, error: error.message };
+      return {
+        subscribers: [],
+        serverConnected: false,
+        hasVipUntilColumn: true,
+        error: error.message,
+      };
     }
 
-    const mapped: TelegramSubscriber[] = (Array.isArray(data) ? data : []).map((row: any) => ({
-      chat_id: row.chat_id,
+    const rows = Array.isArray(data) ? data : [];
+    const hasVipUntilColumn =
+      rows.length === 0 || Object.prototype.hasOwnProperty.call(rows[0], 'vip_until');
+
+    const mapped: TelegramSubscriber[] = rows.map((row: any) => ({
+      chat_id: row.chat_id ?? row.telegram_chat_id,
+      telegram_chat_id: row.telegram_chat_id ?? row.chat_id ?? null,
       username: row.username ?? null,
       first_name: row.first_name ?? null,
       is_vip: Boolean(row.is_vip),
+      vip_until: row.vip_until ?? null,
+      is_admin: Boolean(row.is_admin),
       created_at: row.created_at || '',
     }));
-    return { subscribers: mapped, serverConnected: true };
+    return { subscribers: mapped, serverConnected: true, hasVipUntilColumn };
   } catch (err: any) {
     return {
       subscribers: [],
       serverConnected: false,
+      hasVipUntilColumn: true,
       error: err?.message ? String(err.message) : 'Tarmoq xatosi',
     };
   }
@@ -1605,21 +1649,52 @@ export async function fetchTelegramSubscribers(): Promise<{
 
 export async function updateTelegramSubscriberVip(
   chatId: string | number,
-  isVip: boolean
-): Promise<{ ok: boolean; serverConnected: boolean; error?: string }> {
+  isVip: boolean,
+  days = 30
+): Promise<{
+  ok: boolean;
+  serverConnected: boolean;
+  vipUntil?: string | null;
+  missingVipUntilColumn?: boolean;
+  error?: string;
+}> {
   if (!supabase) {
     return { ok: false, serverConnected: false, error: 'Supabase ulanmagan' };
   }
+  const safeDays = Math.max(1, Math.round(Number(days) || 30));
+  const vipUntil = isVip
+    ? new Date(Date.now() + safeDays * 24 * 60 * 60 * 1000).toISOString()
+    : null;
+
   try {
     const { error } = await supabase
       .from('telegram_subscribers')
-      .update({ is_vip: Boolean(isVip) })
+      .update({ is_vip: Boolean(isVip), vip_until: vipUntil })
       .eq('chat_id', chatId);
 
-    if (error) {
-      return { ok: false, serverConnected: false, error: error.message };
+    if (!error) {
+      return { ok: true, serverConnected: true, vipUntil };
     }
-    return { ok: true, serverConnected: true };
+
+    // Fallback if vip_until column has not been added to telegram_subscribers yet
+    if (/vip_until|column/i.test(error.message || '')) {
+      const { error: fallbackErr } = await supabase
+        .from('telegram_subscribers')
+        .update({ is_vip: Boolean(isVip) })
+        .eq('chat_id', chatId);
+
+      if (fallbackErr) {
+        return { ok: false, serverConnected: false, error: fallbackErr.message };
+      }
+      return {
+        ok: true,
+        serverConnected: true,
+        vipUntil,
+        missingVipUntilColumn: true,
+      };
+    }
+
+    return { ok: false, serverConnected: false, error: error.message };
   } catch (err: any) {
     return {
       ok: false,
@@ -1628,4 +1703,274 @@ export async function updateTelegramSubscriberVip(
     };
   }
 }
+
+export async function syncTelegramSubscriberVipByUsername(
+  telegramUsername: string | null | undefined,
+  isVip: boolean,
+  days = 30
+): Promise<{ ok: boolean; matched: number; error?: string }> {
+  if (!supabase) return { ok: false, matched: 0, error: 'Supabase ulanmagan' };
+  const cleanHandle = String(telegramUsername || '')
+    .trim()
+    .replace(/^https?:\/\/t\.me\//i, '')
+    .replace(/^@+/, '')
+    .split(/[/?#]/)[0]
+    .trim();
+
+  if (!cleanHandle) return { ok: true, matched: 0 };
+
+  const safeDays = Math.max(1, Math.round(Number(days) || 30));
+  const vipUntil = isVip
+    ? new Date(Date.now() + safeDays * 24 * 60 * 60 * 1000).toISOString()
+    : null;
+
+  try {
+    const { data, error } = await supabase
+      .from('telegram_subscribers')
+      .update({ is_vip: Boolean(isVip), vip_until: vipUntil })
+      .ilike('username', cleanHandle)
+      .select('chat_id');
+
+    if (error) {
+      return { ok: false, matched: 0, error: error.message };
+    }
+    return { ok: true, matched: Array.isArray(data) ? data.length : 0 };
+  } catch (err: any) {
+    return {
+      ok: false,
+      matched: 0,
+      error: err?.message ? String(err.message) : 'Tarmoq xatosi',
+    };
+  }
+}
+
+export interface TelegramSendItemResult {
+  chat_id: string;
+  username: string | null;
+  ok: boolean;
+  status: number;
+  description?: string;
+  message_id?: number;
+}
+
+export interface TelegramSendLog {
+  senderVersion: string;
+  lastSendTime: string | null;
+  source: 'test' | 'razgon' | 'warning' | null;
+  total: number;
+  vipEligible: number;
+  sent: number;
+  failed: number;
+  blocked: number;
+  blockedChatIds: string[];
+  telegramResponse: string | null;
+}
+
+export interface TelegramBotStatusResult {
+  configured: boolean;
+  source: 'env' | 'runtime' | 'none';
+  botUsername?: string;
+  senderVersion?: string;
+  lastSendLog?: TelegramSendLog;
+  error?: string;
+}
+
+export async function getTelegramBotStatus(): Promise<TelegramBotStatusResult> {
+  try {
+    const res = await fetch('/api/telegram/status', {
+      headers: { Accept: 'application/json' },
+    });
+    const parsed = await res.json().catch(() => null);
+    if (!res.ok || !parsed) {
+      return {
+        configured: false,
+        source: 'none',
+        error: parsed?.error || `HTTP ${res.status}`,
+      };
+    }
+    return {
+      configured: Boolean(parsed.configured),
+      source: parsed.source === 'env' || parsed.source === 'runtime' ? parsed.source : 'none',
+      botUsername: typeof parsed.botUsername === 'string' ? parsed.botUsername : undefined,
+      senderVersion: typeof parsed.senderVersion === 'string' ? parsed.senderVersion : 'VIP-ONLY v2',
+      lastSendLog: parsed.lastSendLog && typeof parsed.lastSendLog === 'object' ? parsed.lastSendLog : undefined,
+      error: typeof parsed.error === 'string' ? parsed.error : undefined,
+    };
+  } catch (err: any) {
+    return {
+      configured: false,
+      source: 'none',
+      error: err?.message ? String(err.message) : 'Server ulanmadi',
+    };
+  }
+}
+
+export async function saveTelegramBotToken(token: string): Promise<{
+  ok: boolean;
+  configured: boolean;
+  botUsername?: string;
+  senderVersion?: string;
+  lastSendLog?: TelegramSendLog;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/telegram/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: token.trim() }),
+    });
+    const parsed = await res.json().catch(() => null);
+    if (!res.ok || parsed?.ok !== true) {
+      return {
+        ok: false,
+        configured: false,
+        error: parsed?.error || `HTTP ${res.status}`,
+      };
+    }
+    return {
+      ok: true,
+      configured: true,
+      botUsername: typeof parsed?.botUsername === 'string' ? parsed.botUsername : undefined,
+      senderVersion: typeof parsed?.senderVersion === 'string' ? parsed.senderVersion : 'VIP-ONLY v2',
+      lastSendLog: parsed?.lastSendLog && typeof parsed.lastSendLog === 'object' ? parsed.lastSendLog : undefined,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      configured: false,
+      error: err?.message ? String(err.message) : 'Server ulanmadi',
+    };
+  }
+}
+
+/**
+ * SINGLE client helper for ALL Telegram signals (both Test button and real RAZGON).
+ * Always delegates to server /api/telegram/send (VIP-ONLY v2).
+ */
+export async function sendTelegramSignalVipOnly(
+  message: string,
+  source: 'test' | 'razgon' | 'warning' = 'razgon'
+): Promise<{
+  ok: boolean;
+  missingToken?: boolean;
+  senderVersion?: string;
+  lastSendTime?: string;
+  lastSendLog?: TelegramSendLog;
+  total: number;
+  vipEligible: number;
+  blocked: number;
+  sent: number;
+  failed?: number;
+  telegramResponse?: string;
+  results?: TelegramSendItemResult[];
+  error?: string;
+}> {
+  const fetchRes = await fetchTelegramSubscribers();
+  const subs = fetchRes.subscribers;
+  const nowMs = Date.now();
+  const fallbackTotal = subs.length;
+  const fallbackVipEligible = subs.filter((s) => isTelegramVipActive(s, nowMs)).length;
+  const fallbackBlocked = Math.max(0, fallbackTotal - fallbackVipEligible);
+
+  try {
+    const res = await fetch('/api/telegram/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message,
+        source,
+        test: source === 'test',
+      }),
+    });
+
+    const raw = await res.text();
+    let parsed: any = null;
+    try {
+      parsed = raw ? JSON.parse(raw) : null;
+    } catch {
+      parsed = null;
+    }
+
+    const total = typeof parsed?.total === 'number' ? parsed.total : fallbackTotal;
+    const vipEligible =
+      typeof parsed?.vipEligible === 'number' ? parsed.vipEligible : fallbackVipEligible;
+    const blocked = typeof parsed?.blocked === 'number' ? parsed.blocked : fallbackBlocked;
+    const sent = typeof parsed?.sent === 'number' ? parsed.sent : 0;
+    const failed = typeof parsed?.failed === 'number' ? parsed.failed : 0;
+    const results: TelegramSendItemResult[] = Array.isArray(parsed?.results) ? parsed.results : [];
+    const senderVersion =
+      typeof parsed?.senderVersion === 'string' ? parsed.senderVersion : 'VIP-ONLY v2';
+    const lastSendTime =
+      typeof parsed?.lastSendTime === 'string' ? parsed.lastSendTime : new Date().toISOString();
+    const lastSendLog: TelegramSendLog | undefined =
+      parsed?.lastSendLog && typeof parsed.lastSendLog === 'object' ? parsed.lastSendLog : undefined;
+
+    if (!res.ok || parsed?.ok !== true) {
+      const exactError =
+        (typeof parsed?.telegramResponse === 'string' && parsed.telegramResponse) ||
+        (typeof parsed?.error === 'string' && parsed.error) ||
+        raw.trim() ||
+        `HTTP ${res.status}`;
+      return {
+        ok: false,
+        missingToken: Boolean(parsed?.missingToken),
+        senderVersion,
+        lastSendTime,
+        lastSendLog,
+        total,
+        vipEligible,
+        blocked,
+        sent,
+        failed,
+        telegramResponse: exactError,
+        results,
+        error: exactError,
+      };
+    }
+
+    return {
+      ok: true,
+      senderVersion,
+      lastSendTime,
+      lastSendLog,
+      total,
+      vipEligible,
+      blocked,
+      sent,
+      failed,
+      telegramResponse:
+        typeof parsed?.telegramResponse === 'string' ? parsed.telegramResponse : 'ok=true',
+      results,
+    };
+  } catch (err: any) {
+    const exactError = err?.message ? String(err.message) : 'Tarmoq xatosi';
+    return {
+      ok: false,
+      senderVersion: 'VIP-ONLY v2',
+      lastSendTime: new Date().toISOString(),
+      total: fallbackTotal,
+      vipEligible: fallbackVipEligible,
+      blocked: fallbackBlocked,
+      sent: 0,
+      failed: fallbackVipEligible,
+      telegramResponse: exactError,
+      results: [],
+      error: exactError,
+    };
+  }
+}
+
+export async function sendTestSignalToVipOnly() {
+  const testMessage = [
+    '🧪 TEST RAZGON SIGNAL (FOREX GENIUS UZ)',
+    'Bu sinov xabari faqat faol VIP va Admin foydalanuvchilarga yuborildi.',
+  ].join('\n');
+  return sendTelegramSignalVipOnly(testMessage, 'test');
+}
+
+export async function sendRazgonSignalToVipOnly(message: string) {
+  return sendTelegramSignalVipOnly(message, 'razgon');
+}
+
+
 
