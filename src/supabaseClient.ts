@@ -1559,7 +1559,7 @@ export async function registerGoogleUser(params: {
   return { ok: true, user: newLocalUser, serverConnected };
 }
 
-// 9. Telegram VIP subscribers management (table: telegram_subscribers)
+// 9. Telegram VIP subscribers management (table: telegram_subscribers_all)
 export interface TelegramSubscriber {
   chat_id: string | number;
   telegram_chat_id?: string | number | null;
@@ -1571,7 +1571,8 @@ export interface TelegramSubscriber {
   created_at?: string;
 }
 
-export function isTelegramVipExpired(sub: Partial<TelegramSubscriber>, nowMs = Date.now()): boolean {
+export function isTelegramVipExpired(sub: Partial<TelegramSubscriber> | null | undefined, nowMs = Date.now()): boolean {
+  if (!sub || typeof sub !== 'object') return false;
   if (sub.is_admin) return false;
   if (!sub.vip_until) return false;
   const ts = new Date(sub.vip_until).getTime();
@@ -1584,7 +1585,8 @@ export function isTelegramVipExpired(sub: Partial<TelegramSubscriber>, nowMs = D
  * - Admin always receives signals unlimited.
  * - Everyone else MUST have is_vip === true AND vip_until > now().
  */
-export function isTelegramVipActive(sub: Partial<TelegramSubscriber>, nowMs = Date.now()): boolean {
+export function isTelegramVipActive(sub: Partial<TelegramSubscriber> | null | undefined, nowMs = Date.now()): boolean {
+  if (!sub || typeof sub !== 'object') return false;
   if (sub.is_admin) return true;
   if (!sub.is_vip) return false;
   if (!sub.vip_until) return false;
@@ -1608,33 +1610,40 @@ export async function fetchTelegramSubscribers(): Promise<{
     };
   }
   try {
-    const { data, error } = await supabase
-      .from('telegram_subscribers')
+    let queryRes = await supabase
+      .from('telegram_subscribers_all')
       .select('*')
       .order('created_at', { ascending: false });
+
+    // Fallback if created_at column does not exist or ordering fails
+    if (queryRes.error && /created_at|column|order/i.test(queryRes.error.message || '')) {
+      queryRes = await supabase.from('telegram_subscribers_all').select('*');
+    }
+
+    const { data, error } = queryRes;
 
     if (error) {
       return {
         subscribers: [],
         serverConnected: false,
         hasVipUntilColumn: true,
-        error: error.message,
+        error: error.message || "telegram_subscribers_all so'rovida xato",
       };
     }
 
-    const rows = Array.isArray(data) ? data : [];
+    const rows = Array.isArray(data) ? data.filter((r) => r && typeof r === 'object') : [];
     const hasVipUntilColumn =
       rows.length === 0 || Object.prototype.hasOwnProperty.call(rows[0], 'vip_until');
 
-    const mapped: TelegramSubscriber[] = rows.map((row: any) => ({
-      chat_id: row.chat_id ?? row.telegram_chat_id,
-      telegram_chat_id: row.telegram_chat_id ?? row.chat_id ?? null,
-      username: row.username ?? null,
-      first_name: row.first_name ?? null,
-      is_vip: Boolean(row.is_vip),
-      vip_until: row.vip_until ?? null,
-      is_admin: Boolean(row.is_admin),
-      created_at: row.created_at || '',
+    const mapped: TelegramSubscriber[] = rows.map((row: any, idx: number) => ({
+      chat_id: row?.chat_id ?? row?.telegram_chat_id ?? `unknown-${idx}`,
+      telegram_chat_id: row?.telegram_chat_id ?? row?.chat_id ?? null,
+      username: row?.username ?? null,
+      first_name: row?.first_name ?? null,
+      is_vip: Boolean(row?.is_vip),
+      vip_until: row?.vip_until ?? null,
+      is_admin: Boolean(row?.is_admin),
+      created_at: row?.created_at ? String(row.created_at) : '',
     }));
     return { subscribers: mapped, serverConnected: true, hasVipUntilColumn };
   } catch (err: any) {
@@ -1668,7 +1677,7 @@ export async function updateTelegramSubscriberVip(
 
   try {
     const { error } = await supabase
-      .from('telegram_subscribers')
+      .from('telegram_subscribers_all')
       .update({ is_vip: Boolean(isVip), vip_until: vipUntil })
       .eq('chat_id', chatId);
 
@@ -1676,10 +1685,10 @@ export async function updateTelegramSubscriberVip(
       return { ok: true, serverConnected: true, vipUntil };
     }
 
-    // Fallback if vip_until column has not been added to telegram_subscribers yet
+    // Fallback if vip_until column has not been added to telegram_subscribers_all yet
     if (/vip_until|column/i.test(error.message || '')) {
       const { error: fallbackErr } = await supabase
-        .from('telegram_subscribers')
+        .from('telegram_subscribers_all')
         .update({ is_vip: Boolean(isVip) })
         .eq('chat_id', chatId);
 
@@ -1726,7 +1735,7 @@ export async function syncTelegramSubscriberVipByUsername(
 
   try {
     const { data, error } = await supabase
-      .from('telegram_subscribers')
+      .from('telegram_subscribers_all')
       .update({ is_vip: Boolean(isVip), vip_until: vipUntil })
       .ilike('username', cleanHandle)
       .select('chat_id');

@@ -94,21 +94,87 @@ function formatMoneyUzs(value: number): string {
   return value.toLocaleString('uz-UZ').replace(/,/g, ' ') + " so'm";
 }
 
-function formatShortDate(iso?: string): string {
+function formatShortDate(iso?: string | null): string {
   if (!iso) return '---';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
-  return d.toLocaleDateString('uz-UZ', { year: 'numeric', month: '2-digit', day: '2-digit' });
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
+    return d.toLocaleDateString('uz-UZ', { year: 'numeric', month: '2-digit', day: '2-digit' });
+  } catch {
+    return String(iso).slice(0, 10);
+  }
+}
+
+function formatSafeDateTime(iso?: string | null, fallback = '---'): string {
+  if (!iso) return fallback;
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString('uz-UZ');
+  } catch {
+    return String(iso);
+  }
+}
+
+function formatSafeNumber(val: unknown, decimals = 2): string {
+  const n = Number(val);
+  return Number.isFinite(n) ? n.toFixed(decimals) : '0.00';
+}
+
+class TelegramSectionErrorBoundary extends React.Component<
+  { children: React.ReactNode; onRetry: () => void },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode; onRetry: () => void }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || "Noma'lum xato" };
+  }
+  componentDidCatch(error: Error) {
+    console.error('Telegram VIP render error:', error);
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="bg-zinc-950 border border-red-500/50 rounded-3xl p-4 space-y-3 text-xs text-red-200">
+          <div className="font-extrabold flex items-center gap-2 text-red-300">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>Telegram VIP bo&apos;limida xatolik yuz berdi</span>
+          </div>
+          <p className="font-mono text-[11px] break-all text-zinc-300">
+            {this.state.message}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              this.setState({ hasError: false, message: '' });
+              this.props.onRetry();
+            }}
+            className="px-3.5 py-2 rounded-xl bg-amber-500 text-black font-black text-xs"
+          >
+            Qayta yuklash
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 function isSameDay(iso?: string): boolean {
   if (!iso) return false;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) {
-    const todayPrefix = new Date().toISOString().slice(0, 10);
-    return String(iso).startsWith(todayPrefix);
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) {
+      const todayPrefix = new Date().toISOString().slice(0, 10);
+      return String(iso).startsWith(todayPrefix);
+    }
+    return d.toDateString() === new Date().toDateString();
+  } catch {
+    return false;
   }
-  return d.toDateString() === new Date().toDateString();
 }
 
 export default function AdminPanel({
@@ -128,7 +194,9 @@ export default function AdminPanel({
   const [telegramSubscribers, setTelegramSubscribers] = useState<TelegramSubscriber[]>([]);
   const [hasVipUntilColumn, setHasVipUntilColumn] = useState(true);
   const [loadingTelegram, setLoadingTelegram] = useState(false);
+  const [telegramError, setTelegramError] = useState<string | null>(null);
   const [togglingChatId, setTogglingChatId] = useState<string | number | null>(null);
+  const [togglingAutoSender, setTogglingAutoSender] = useState(false);
   const [sendingTestSignal, setSendingTestSignal] = useState(false);
   const [botStatus, setBotStatus] = useState<TelegramBotStatusResult | null>(null);
   const [botTokenInput, setBotTokenInput] = useState('');
@@ -219,12 +287,20 @@ export default function AdminPanel({
     try {
       const res = await fetchTelegramSubscribers();
       if (!res.error) {
-        setTelegramSubscribers(res.subscribers);
+        setTelegramSubscribers(Array.isArray(res.subscribers) ? res.subscribers : []);
         setHasVipUntilColumn(res.hasVipUntilColumn);
+        setTelegramError(null);
         onServerStatusChange(res.serverConnected || serverConnected);
       } else {
+        setTelegramSubscribers([]);
+        setTelegramError(res.error);
         showToast('error', `Telegram obunachilarni yuklab bo'lmadi: ${res.error}`);
       }
+    } catch (err: any) {
+      const msg = err?.message ? String(err.message) : 'Tarmoq xatosi';
+      setTelegramSubscribers([]);
+      setTelegramError(msg);
+      showToast('error', `Telegram obunachilarni yuklab bo'lmadi: ${msg}`);
     } finally {
       setLoadingTelegram(false);
     }
@@ -239,12 +315,16 @@ export default function AdminPanel({
         fetchVipPayments(),
         fetchTelegramSubscribers(),
       ]);
-      setUsers(usersRes.users);
-      setSignals(sigRes.signals);
-      setPayments(payRes.payments);
+      setUsers(Array.isArray(usersRes.users) ? usersRes.users : []);
+      setSignals(Array.isArray(sigRes.signals) ? sigRes.signals : []);
+      setPayments(Array.isArray(payRes.payments) ? payRes.payments : []);
       if (!tgRes.error) {
-        setTelegramSubscribers(tgRes.subscribers);
+        setTelegramSubscribers(Array.isArray(tgRes.subscribers) ? tgRes.subscribers : []);
         setHasVipUntilColumn(tgRes.hasVipUntilColumn);
+        setTelegramError(null);
+      } else {
+        setTelegramSubscribers([]);
+        setTelegramError(tgRes.error);
       }
       onServerStatusChange(
         usersRes.serverConnected ||
@@ -252,16 +332,27 @@ export default function AdminPanel({
           payRes.serverConnected ||
           tgRes.serverConnected
       );
+    } catch (err: any) {
+      setTelegramError(err?.message ? String(err.message) : "Ma'lumotlarni yuklab bo'lmadi");
     } finally {
       setLoadingData(false);
     }
   };
 
   const loadBotStatus = async () => {
-    const status = await getTelegramBotStatus();
-    setBotStatus(status);
-    if (!status.configured) {
-      setShowTokenEditor(true);
+    try {
+      const status = await getTelegramBotStatus();
+      setBotStatus(status);
+      if (!status.configured) {
+        setShowTokenEditor(true);
+      }
+    } catch (err: any) {
+      setBotStatus({
+        configured: false,
+        source: 'none',
+        senderVersion: 'VIP-ONLY v2',
+        error: err?.message ? String(err.message) : 'Server ulanmadi',
+      });
     }
   };
 
@@ -269,6 +360,13 @@ export default function AdminPanel({
     loadAllAdminData();
     loadBotStatus();
   }, []);
+
+  useEffect(() => {
+    if (section === 'telegram_vip') {
+      loadTelegramSubscribers();
+      loadBotStatus();
+    }
+  }, [section]);
 
   const stats = useMemo(() => {
     const totalUsers = users.length;
@@ -602,8 +700,6 @@ export default function AdminPanel({
     }
   };
 
-  const [togglingAutoSender, setTogglingAutoSender] = useState(false);
-
   const handleToggleAutoSender = async () => {
     const nextEnabled = !(botStatus?.autoSender?.enabled ?? true);
     setTogglingAutoSender(true);
@@ -708,10 +804,11 @@ export default function AdminPanel({
 
   const telegramStats = useMemo(() => {
     const nowMs = Date.now();
-    const total = telegramSubscribers.length;
-    const vipReceiving = telegramSubscribers.filter((s) => isTelegramVipActive(s, nowMs)).length;
+    const safeList = Array.isArray(telegramSubscribers) ? telegramSubscribers.filter(Boolean) : [];
+    const total = safeList.length;
+    const vipReceiving = safeList.filter((s) => isTelegramVipActive(s, nowMs)).length;
     const blocked = Math.max(0, total - vipReceiving);
-    const expired = telegramSubscribers.filter((s) => isTelegramVipExpired(s, nowMs)).length;
+    const expired = safeList.filter((s) => isTelegramVipExpired(s, nowMs)).length;
     return { total, vipReceiving, blocked, expired };
   }, [telegramSubscribers]);
 
@@ -1025,6 +1122,12 @@ export default function AdminPanel({
 
       {/* ================= 1.7. TELEGRAM VIP ================= */}
       {section === 'telegram_vip' && (
+        <TelegramSectionErrorBoundary
+          onRetry={() => {
+            loadTelegramSubscribers();
+            loadBotStatus();
+          }}
+        >
         <div className="space-y-4">
           <div className="bg-gradient-to-br from-zinc-900 via-purple-950/25 to-zinc-950 border border-amber-500/30 rounded-3xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
@@ -1070,26 +1173,22 @@ export default function AdminPanel({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-zinc-400 font-semibold">Oxirgi tekshiruv vaqti</span>
                 <span className="font-mono text-zinc-200">
-                  {botStatus?.autoSender?.lastCheckTime
-                    ? new Date(botStatus.autoSender.lastCheckTime).toLocaleString('uz-UZ')
-                    : 'Kutilmoqda'}
+                  {formatSafeDateTime(botStatus?.autoSender?.lastCheckTime, 'Kutilmoqda')}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-zinc-400 font-semibold">Oxirgi real signal vaqti</span>
                 <span className="font-mono text-amber-300">
-                  {botStatus?.autoSender?.lastSignalTime
-                    ? new Date(botStatus.autoSender.lastSignalTime).toLocaleString('uz-UZ')
-                    : 'Hali yuborilmagan'}
+                  {formatSafeDateTime(botStatus?.autoSender?.lastSignalTime, 'Hali yuborilmagan')}
                 </span>
               </div>
-              {typeof botStatus?.autoSender?.lastPrice === 'number' && (
+              {Number.isFinite(Number(botStatus?.autoSender?.lastPrice)) && Number(botStatus?.autoSender?.lastPrice) > 0 && (
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-zinc-400 font-semibold">XAUUSD (5m)</span>
                   <span className="font-mono text-zinc-300">
-                    {botStatus.autoSender.lastPrice.toFixed(2)} (
-                    {(botStatus.autoSender.lastMove5m ?? 0) >= 0 ? '+' : ''}
-                    {(botStatus.autoSender.lastMove5m ?? 0).toFixed(2)})
+                    {formatSafeNumber(botStatus?.autoSender?.lastPrice, 2)} (
+                    {Number(botStatus?.autoSender?.lastMove5m ?? 0) >= 0 ? '+' : ''}
+                    {formatSafeNumber(botStatus?.autoSender?.lastMove5m ?? 0, 2)})
                   </span>
                 </div>
               )}
@@ -1278,20 +1377,35 @@ export default function AdminPanel({
                   VIP muddatini avtomatik tekshirish uchun Supabase SQL Editor&apos;da quyidagi kodni ishga tushiring:
                 </p>
                 <pre className="bg-black/70 border border-zinc-800 rounded-xl p-2 text-[10px] font-mono text-amber-300 overflow-x-auto">
-{`ALTER TABLE public.telegram_subscribers
+{`ALTER TABLE public.telegram_subscribers_all
   ADD COLUMN IF NOT EXISTS vip_until timestamptz,
   ADD COLUMN IF NOT EXISTS is_admin boolean NOT NULL DEFAULT false;`}
                 </pre>
               </div>
             )}
 
-            {telegramSubscribers.length === 0 ? (
+            {telegramError && (
+              <div className="bg-red-950/40 border border-red-500/40 rounded-2xl p-3 text-[11px] text-red-200 space-y-1">
+                <div className="font-extrabold flex items-center gap-1.5 text-red-300">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>Supabase xatosi (telegram_subscribers_all)</span>
+                </div>
+                <p className="font-mono text-[10px] break-all">{telegramError}</p>
+              </div>
+            )}
+
+            {!Array.isArray(telegramSubscribers) || telegramSubscribers.length === 0 ? (
               <div className="bg-zinc-950 border border-zinc-800 rounded-2xl p-6 text-center text-xs text-zinc-400">
-                {loadingTelegram ? 'Yuklanmoqda...' : "Hozircha Telegram obunachilar yo'q."}
+                {loadingTelegram
+                  ? 'Yuklanmoqda...'
+                  : telegramError
+                  ? "Ro'yxat yuklanmadi — yuqoridagi xatoni tekshiring."
+                  : "Hozircha Telegram obunachilar yo'q."}
               </div>
             ) : (
               <div className="space-y-2.5">
-                {telegramSubscribers.map((sub) => {
+                {telegramSubscribers.map((sub, idx) => {
+                  if (!sub || typeof sub !== 'object') return null;
                   const cleanUsername = sub.username ? String(sub.username).replace(/^@+/, '').trim() : '';
                   const isBusy = togglingChatId === sub.chat_id;
                   const vipActive = isTelegramVipActive(sub);
@@ -1300,7 +1414,7 @@ export default function AdminPanel({
 
                   return (
                     <div
-                      key={String(sub.chat_id)}
+                      key={String(sub.chat_id ?? sub.telegram_chat_id ?? idx)}
                       className="bg-zinc-950 border border-zinc-800 hover:border-amber-500/30 rounded-2xl p-3.5 space-y-2.5 transition-colors"
                     >
                       <div className="flex items-start justify-between gap-2">
@@ -1395,6 +1509,7 @@ export default function AdminPanel({
             )}
           </div>
         </div>
+        </TelegramSectionErrorBoundary>
       )}
 
       {/* ================= 2. FOYDALANUVCHILAR ================= */}

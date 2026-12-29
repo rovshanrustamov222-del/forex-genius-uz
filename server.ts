@@ -1360,7 +1360,7 @@ Return ONLY raw valid JSON (no markdown, no extra text):
 
     try {
       const dbRes = await fetch(
-        `${SUPABASE_PROJECT_URL}/rest/v1/telegram_subscribers?select=chat_id,telegram_chat_id,username,first_name,is_vip,vip_until,is_admin`,
+        `${SUPABASE_PROJECT_URL}/rest/v1/telegram_subscribers_all?select=chat_id,telegram_chat_id,username,first_name,is_vip,vip_until,is_admin`,
         {
           headers: {
             apikey: SUPABASE_KEY,
