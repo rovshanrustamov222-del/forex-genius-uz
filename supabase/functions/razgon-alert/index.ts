@@ -115,16 +115,158 @@ export async function broadcastRazgonSignalToVipOnly(formattedSignalText: string
   };
 }
 
+const XAU_MOVE_THRESHOLD = 3.0;
+const XAU_TRIGGER_OFFSET = 0.3;
+const XAU_SL_OFFSET = 1.2;
+const XAU_TP_OFFSET = 1.8;
+const COOLDOWN_MS = 15 * 60 * 1000;
+
+async function fetchLiveXauAnd5mMove(): Promise<{ price: number; move5m: number } | null> {
+  let currentPrice: number | null = null;
+  try {
+    const goldRes = await fetch('https://api.gold-api.com/price/XAU', {
+      signal: AbortSignal.timeout(6000),
+    });
+    if (goldRes.ok) {
+      const goldJson: any = await goldRes.json().catch(() => null);
+      const p = parseFloat(String(goldJson?.price));
+      if (Number.isFinite(p) && p > 0) currentPrice = Number(p.toFixed(2));
+    }
+  } catch {
+    // fallback below
+  }
+
+  try {
+    const yahooRes = await fetch(
+      'https://query1.finance.yahoo.com/v8/finance/chart/GC%3DF?interval=1m&range=1d',
+      { signal: AbortSignal.timeout(7000) }
+    );
+    if (yahooRes.ok) {
+      const yJson: any = await yahooRes.json().catch(() => null);
+      const closesRaw: any[] = yJson?.chart?.result?.[0]?.indicators?.quote?.[0]?.close ?? [];
+      const closes = closesRaw
+        .map((c) => Number(c))
+        .filter((c) => Number.isFinite(c) && c > 0);
+      if (closes.length >= 6) {
+        const lastClose = closes[closes.length - 1];
+        const ref5m = closes[closes.length - 6];
+        return {
+          price: currentPrice ?? Number(lastClose.toFixed(2)),
+          move5m: Number((lastClose - ref5m).toFixed(2)),
+        };
+      }
+    }
+  } catch {
+    // unavailable
+  }
+
+  return currentPrice ? { price: currentPrice, move5m: 0 } : null;
+}
+
+async function runAutomaticCronRazgonCheck() {
+  const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+  const market = await fetchLiveXauAnd5mMove();
+  if (!market) {
+    return { ok: false, skipped: true, senderVersion: SENDER_VERSION, error: 'XAUUSD unavailable' };
+  }
+
+  const absMove = Math.abs(market.move5m);
+  if (absMove < XAU_MOVE_THRESHOLD * 0.6) {
+    return {
+      ok: true,
+      triggered: false,
+      senderVersion: SENDER_VERSION,
+      lastCheckTime: new Date().toISOString(),
+      price: market.price,
+      move5m: market.move5m,
+    };
+  }
+
+  const direction: 'BUY' | 'SELL' = market.move5m >= 0 ? 'BUY' : 'SELL';
+  const isReadyNow = absMove >= XAU_MOVE_THRESHOLD;
+  const triggerPrice = Number(
+    (direction === 'BUY' ? market.price + XAU_TRIGGER_OFFSET : market.price - XAU_TRIGGER_OFFSET).toFixed(2)
+  );
+  const sl = Number(
+    (direction === 'BUY' ? market.price - XAU_SL_OFFSET : market.price + XAU_SL_OFFSET).toFixed(2)
+  );
+  const tp = Number(
+    (direction === 'BUY' ? market.price + XAU_TP_OFFSET : market.price - XAU_TP_OFFSET).toFixed(2)
+  );
+  const confidence = isReadyNow
+    ? Math.min(95, Math.round(70 + ((absMove - XAU_MOVE_THRESHOLD) / XAU_MOVE_THRESHOLD) * 20))
+    : Math.min(79, Math.round(60 + (absMove / XAU_MOVE_THRESHOLD) * 15));
+
+  // Duplicate guard: same pair + direction already sent within 15 min
+  const sinceIso = new Date(Date.now() - COOLDOWN_MS).toISOString();
+  const { data: recentRows } = await supabase
+    .from('forex_alerts')
+    .select('id, created_at')
+    .eq('pair', 'XAUUSD')
+    .eq('direction', direction)
+    .eq('vip_sent', true)
+    .gte('created_at', sinceIso)
+    .limit(1);
+
+  if (Array.isArray(recentRows) && recentRows.length > 0) {
+    return {
+      ok: true,
+      triggered: false,
+      duplicate: true,
+      senderVersion: SENDER_VERSION,
+      lastSignalId: String(recentRows[0].id),
+      price: market.price,
+      move5m: market.move5m,
+    };
+  }
+
+  const header = isReadyNow
+    ? `🚀 RAZGON BOSHLANDI | XAUUSD ${direction}`
+    : `🚀 RAZGON OGOHLANTIRISH (~3 daqiqa) | XAUUSD ${direction}`;
+  const formattedSignalText = [
+    header,
+    `Narx: ${market.price.toFixed(2)} (5m: ${market.move5m >= 0 ? '+' : ''}${market.move5m.toFixed(2)})`,
+    `Trigger: ${triggerPrice.toFixed(2)}`,
+    `SL: ${sl.toFixed(2)}`,
+    `TP: ${tp.toFixed(2)}`,
+    `Ishonch: ${confidence}%`,
+  ].join('\n');
+
+  const sendResult = await broadcastRazgonSignalToVipOnly(formattedSignalText);
+
+  const { data: inserted } = await supabase
+    .from('forex_alerts')
+    .insert({
+      pair: 'XAUUSD',
+      direction,
+      trigger_price: triggerPrice,
+      confidence,
+      vip_sent: true,
+    })
+    .select('id')
+    .limit(1);
+
+  return {
+    ok: true,
+    triggered: true,
+    lastSignalId: inserted?.[0]?.id ? String(inserted[0].id) : null,
+    price: market.price,
+    move5m: market.move5m,
+    ...sendResult,
+  };
+}
+
 Deno.serve(async (req) => {
   try {
     const body = req.method === 'POST' ? await req.json().catch(() => ({})) : {};
     const signalText = String(body?.message ?? body?.text ?? '').trim();
 
-    if (!signalText) {
-      return new Response(
-        JSON.stringify({ ok: false, senderVersion: SENDER_VERSION, error: 'Missing formatted signal message text' }),
-        { status: 400, headers: { 'Content-Type': 'application/json' } }
-      );
+    if (!signalText || body?.auto === true) {
+      const cronResult = await runAutomaticCronRazgonCheck();
+      return new Response(JSON.stringify(cronResult), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
     }
 
     const result = await broadcastRazgonSignalToVipOnly(signalText);

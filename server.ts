@@ -1605,6 +1605,309 @@ Return ONLY raw valid JSON (no markdown, no extra text):
     };
   }
 
+  // ================= AUTOMATIC 1-MINUTE SERVER-SIDE RAZGON SENDER =================
+  const RAZGON_CHECK_INTERVAL_MS = 60 * 1000;
+  const RAZGON_COOLDOWN_MS = 15 * 60 * 1000; // Prevent sending the same signal twice
+  const XAU_MOVE_THRESHOLD = 3.0;
+  const XAU_TRIGGER_OFFSET = 0.3;
+  const XAU_SL_OFFSET = 1.2;
+  const XAU_TP_OFFSET = 1.8;
+
+  const autoSenderState: {
+    enabled: boolean;
+    lastCheckTime: string | null;
+    lastSignalTime: string | null;
+    lastSignalId: string | null;
+    lastSignalDirection: 'BUY' | 'SELL' | null;
+    lastSignalPrice: number | null;
+    lastPrice: number | null;
+    lastMove5m: number | null;
+    lastSentCount: number;
+    lastBlockedCount: number;
+    lastStatusNote: string;
+    inFlight: boolean;
+  } = {
+    enabled: true,
+    lastCheckTime: null,
+    lastSignalTime: null,
+    lastSignalId: null,
+    lastSignalDirection: null,
+    lastSignalPrice: null,
+    lastPrice: null,
+    lastMove5m: null,
+    lastSentCount: 0,
+    lastBlockedCount: 0,
+    lastStatusNote: 'Tayyor',
+    inFlight: false,
+  };
+
+  const xauPriceSamples: Array<{ ts: number; price: number }> = [];
+
+  async function fetchLiveXauPriceServer(): Promise<number | null> {
+    try {
+      const data = await fetchJsonWithTimeout('https://api.gold-api.com/price/XAU', 7000);
+      const p = parseFloat(String(data?.price));
+      if (Number.isFinite(p) && p > 0) return Number(p.toFixed(2));
+    } catch {
+      // fall through to Yahoo Finance fallback
+    }
+    try {
+      const payload = await fetchCandlesForPair('XAUUSD', 'M1');
+      const last = payload.candles[payload.candles.length - 1];
+      if (last && Number.isFinite(last.close) && last.close > 0) {
+        return Number(last.close.toFixed(2));
+      }
+    } catch {
+      // unavailable
+    }
+    return null;
+  }
+
+  async function getXau5mMoveServer(currentPrice: number, nowTs: number): Promise<number> {
+    const fiveMinAgo = nowTs - 5 * 60 * 1000;
+    xauPriceSamples.push({ ts: nowTs, price: currentPrice });
+    while (xauPriceSamples.length > 0 && xauPriceSamples[0].ts < nowTs - 15 * 60 * 1000) {
+      xauPriceSamples.shift();
+    }
+
+    const recentSamples = xauPriceSamples.filter((s) => s.ts >= fiveMinAgo);
+    if (recentSamples.length >= 2) {
+      return Number((currentPrice - recentSamples[0].price).toFixed(2));
+    }
+
+    // Immediate baseline from real M1 candles (same source open/close spread-free delta)
+    try {
+      const payload = await fetchCandlesForPair('XAUUSD', 'M1');
+      if (payload.candles.length >= 6) {
+        const latestCandle = payload.candles[payload.candles.length - 1];
+        const refCandle = payload.candles[payload.candles.length - 6];
+        if (latestCandle && refCandle && latestCandle.close > 0 && refCandle.close > 0) {
+          return Number((latestCandle.close - refCandle.close).toFixed(2));
+        }
+      }
+    } catch {
+      // keep 0
+    }
+    return 0;
+  }
+
+  async function checkDuplicateAlertInSupabase(
+    pair: string,
+    direction: 'BUY' | 'SELL'
+  ): Promise<{ duplicate: boolean; latestId?: string; latestCreatedAt?: string; latestSent?: boolean }> {
+    try {
+      const sinceIso = new Date(Date.now() - RAZGON_COOLDOWN_MS).toISOString();
+      const url =
+        `${SUPABASE_PROJECT_URL}/rest/v1/forex_alerts` +
+        `?pair=eq.${encodeURIComponent(pair)}` +
+        `&direction=eq.${encodeURIComponent(direction)}` +
+        `&vip_sent=eq.true` +
+        `&created_at=gte.${encodeURIComponent(sinceIso)}` +
+        `&order=created_at.desc&limit=1&select=id,created_at,vip_sent`;
+      const res = await fetch(url, {
+        headers: {
+          apikey: SUPABASE_KEY,
+          Authorization: `Bearer ${SUPABASE_KEY}`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(7000),
+      });
+      if (!res.ok) return { duplicate: false };
+      const rows: any = await res.json().catch(() => []);
+      if (Array.isArray(rows) && rows.length > 0) {
+        return {
+          duplicate: true,
+          latestId: String(rows[0].id ?? ''),
+          latestCreatedAt: String(rows[0].created_at ?? ''),
+          latestSent: Boolean(rows[0].vip_sent),
+        };
+      }
+    } catch {
+      // fall through to local memory cooldown
+    }
+    return { duplicate: false };
+  }
+
+  async function recordSentAlertInSupabase(params: {
+    pair: string;
+    direction: 'BUY' | 'SELL';
+    triggerPrice: number;
+    confidence: number;
+  }): Promise<string | null> {
+    try {
+      const res = await fetch(`${SUPABASE_PROJECT_URL}/rest/v1/forex_alerts`, {
+        method: 'POST',
+        headers: {
+          apikey: SUPABASE_KEY,
+          Authorization: `Bearer ${SUPABASE_KEY}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=representation',
+        },
+        body: JSON.stringify({
+          pair: params.pair,
+          direction: params.direction,
+          trigger_price: params.triggerPrice,
+          confidence: Math.round(params.confidence),
+          vip_sent: true,
+        }),
+        signal: AbortSignal.timeout(7000),
+      });
+      if (!res.ok) return null;
+      const rows: any = await res.json().catch(() => []);
+      if (Array.isArray(rows) && rows[0]?.id !== undefined) {
+        return String(rows[0].id);
+      }
+    } catch {
+      // ignore non-fatal insert error
+    }
+    return null;
+  }
+
+  async function hydrateLastRealSignalFromSupabase(): Promise<void> {
+    try {
+      const url =
+        `${SUPABASE_PROJECT_URL}/rest/v1/forex_alerts` +
+        `?pair=eq.XAUUSD&vip_sent=eq.true&order=created_at.desc&limit=1` +
+        `&select=id,direction,trigger_price,created_at`;
+      const res = await fetch(url, {
+        headers: {
+          apikey: SUPABASE_KEY,
+          Authorization: `Bearer ${SUPABASE_KEY}`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!res.ok) return;
+      const rows: any = await res.json().catch(() => []);
+      if (Array.isArray(rows) && rows[0]) {
+        autoSenderState.lastSignalId = String(rows[0].id ?? '');
+        autoSenderState.lastSignalTime = rows[0].created_at || null;
+        autoSenderState.lastSignalDirection =
+          rows[0].direction === 'BUY' || rows[0].direction === 'SELL' ? rows[0].direction : null;
+        const tp = Number(rows[0].trigger_price);
+        autoSenderState.lastSignalPrice = Number.isFinite(tp) ? tp : null;
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  async function runAutoRazgonCheck(manual = false) {
+    if (autoSenderState.inFlight) return;
+    if (!manual && !autoSenderState.enabled) return;
+
+    autoSenderState.inFlight = true;
+    const nowTs = Date.now();
+    const nowIso = new Date(nowTs).toISOString();
+    autoSenderState.lastCheckTime = nowIso;
+
+    try {
+      const currentPrice = await fetchLiveXauPriceServer();
+      if (!currentPrice) {
+        autoSenderState.lastStatusNote = 'XAUUSD narxi yuklanmadi';
+        return;
+      }
+
+      const move5m = await getXau5mMoveServer(currentPrice, nowTs);
+      const absMove = Math.abs(move5m);
+      autoSenderState.lastPrice = currentPrice;
+      autoSenderState.lastMove5m = move5m;
+
+      // Same condition as app: RAZGON YAQIN (~3 daqiqa) at 60% threshold (1.8), TAYYOR at 3.0
+      if (absMove < XAU_MOVE_THRESHOLD * 0.6) {
+        autoSenderState.lastStatusNote = `Kutilmoqda (5m: ${move5m >= 0 ? '+' : ''}${move5m.toFixed(2)})`;
+        return;
+      }
+
+      const direction: 'BUY' | 'SELL' = move5m >= 0 ? 'BUY' : 'SELL';
+      const isReadyNow = absMove >= XAU_MOVE_THRESHOLD;
+      const triggerNum = Number(
+        (direction === 'BUY' ? currentPrice + XAU_TRIGGER_OFFSET : currentPrice - XAU_TRIGGER_OFFSET).toFixed(2)
+      );
+      const slNum = Number(
+        (direction === 'BUY' ? currentPrice - XAU_SL_OFFSET : currentPrice + XAU_SL_OFFSET).toFixed(2)
+      );
+      const tpNum = Number(
+        (direction === 'BUY' ? currentPrice + XAU_TP_OFFSET : currentPrice - XAU_TP_OFFSET).toFixed(2)
+      );
+      const confidence = isReadyNow
+        ? Math.min(95, Math.round(70 + ((absMove - XAU_MOVE_THRESHOLD) / XAU_MOVE_THRESHOLD) * 20))
+        : Math.min(79, Math.round(60 + (absMove / XAU_MOVE_THRESHOLD) * 15));
+
+      // Duplicate prevention (memory + Supabase forex_alerts)
+      if (
+        autoSenderState.lastSignalDirection === direction &&
+        autoSenderState.lastSignalTime &&
+        nowTs - new Date(autoSenderState.lastSignalTime).getTime() < RAZGON_COOLDOWN_MS
+      ) {
+        autoSenderState.lastStatusNote = `Dublikat bloklandi (${direction})`;
+        return;
+      }
+
+      const dbDup = await checkDuplicateAlertInSupabase('XAUUSD', direction);
+      if (dbDup.duplicate) {
+        autoSenderState.lastSignalId = dbDup.latestId || autoSenderState.lastSignalId;
+        autoSenderState.lastSignalTime = dbDup.latestCreatedAt || autoSenderState.lastSignalTime;
+        autoSenderState.lastSignalDirection = direction;
+        autoSenderState.lastStatusNote = `Dublikat bloklandi (DB ${direction})`;
+        return;
+      }
+
+      const signalHeader = isReadyNow
+        ? `🚀 RAZGON BOSHLANDI | XAUUSD ${direction}`
+        : `🚀 RAZGON OGOHLANTIRISH (~3 daqiqa) | XAUUSD ${direction}`;
+      const messageText = [
+        signalHeader,
+        `Narx: ${currentPrice.toFixed(2)} (5m: ${move5m >= 0 ? '+' : ''}${move5m.toFixed(2)})`,
+        `Trigger: ${triggerNum.toFixed(2)}`,
+        `SL: ${slNum.toFixed(2)}`,
+        `TP: ${tpNum.toFixed(2)}`,
+        `Ishonch: ${confidence}%`,
+      ].join('\n');
+
+      // Send ONLY through our single unified VIP-ONLY v2 sender function
+      const outcome = await sendTelegramVipOnly(messageText, 'razgon');
+      autoSenderState.lastSentCount = Number(outcome.body.sent || 0);
+      autoSenderState.lastBlockedCount = Number(outcome.body.blocked || 0);
+
+      if (outcome.body.ok) {
+        const savedId = await recordSentAlertInSupabase({
+          pair: 'XAUUSD',
+          direction,
+          triggerPrice: triggerNum,
+          confidence,
+        });
+        autoSenderState.lastSignalId = savedId || `local-${nowTs}`;
+        autoSenderState.lastSignalTime = nowIso;
+        autoSenderState.lastSignalDirection = direction;
+        autoSenderState.lastSignalPrice = triggerNum;
+        autoSenderState.lastStatusNote = `Signal yuborildi (${direction})`;
+      } else {
+        autoSenderState.lastStatusNote = outcome.body.missingToken
+          ? "Bot token yo'q"
+          : String(outcome.body.error || 'Yuborishda xatolik');
+      }
+    } finally {
+      autoSenderState.inFlight = false;
+    }
+  }
+
+  function getAutoSenderSnapshot() {
+    return {
+      enabled: autoSenderState.enabled,
+      lastCheckTime: autoSenderState.lastCheckTime,
+      lastSignalTime: autoSenderState.lastSignalTime,
+      lastSignalId: autoSenderState.lastSignalId,
+      lastSignalDirection: autoSenderState.lastSignalDirection,
+      lastPrice: autoSenderState.lastPrice,
+      lastMove5m: autoSenderState.lastMove5m,
+      sent: autoSenderState.lastSentCount,
+      blocked: autoSenderState.lastBlockedCount,
+      note: autoSenderState.lastStatusNote,
+      senderVersion: SENDER_VERSION,
+    };
+  }
+
   app.get('/api/telegram/status', async (_req, res) => {
     const { token, source } = getActiveTelegramBotToken();
     if (!token) {
@@ -1613,6 +1916,7 @@ Return ONLY raw valid JSON (no markdown, no extra text):
         source: 'none',
         senderVersion: SENDER_VERSION,
         lastSendLog,
+        autoSender: getAutoSenderSnapshot(),
         error: "Bot token yo'q",
       });
     }
@@ -1623,7 +1927,25 @@ Return ONLY raw valid JSON (no markdown, no extra text):
       botUsername: check.botUsername,
       senderVersion: SENDER_VERSION,
       lastSendLog,
+      autoSender: getAutoSenderSnapshot(),
       error: check.ok ? undefined : check.error,
+    });
+  });
+
+  app.post('/api/telegram/auto-sender', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      return res.status(403).json({ ok: false, error: 'Forbidden origin' });
+    }
+    if (typeof req.body?.enabled === 'boolean') {
+      autoSenderState.enabled = req.body.enabled;
+    }
+    if (req.body?.checkNow === true) {
+      await runAutoRazgonCheck(true);
+    }
+    return res.json({
+      ok: true,
+      autoSender: getAutoSenderSnapshot(),
+      lastSendLog,
     });
   });
 
@@ -1657,6 +1979,7 @@ Return ONLY raw valid JSON (no markdown, no extra text):
       botUsername: check.botUsername,
       senderVersion: SENDER_VERSION,
       lastSendLog,
+      autoSender: getAutoSenderSnapshot(),
     });
   });
 
@@ -1672,7 +1995,10 @@ Return ONLY raw valid JSON (no markdown, no extra text):
       ? 'warning'
       : 'razgon';
     const outcome = await sendTelegramVipOnly(requestedText, source);
-    return res.status(outcome.status).json(outcome.body);
+    return res.status(outcome.status).json({
+      ...outcome.body,
+      autoSender: getAutoSenderSnapshot(),
+    });
   });
 
   // Vite middleware for development
@@ -1692,6 +2018,15 @@ Return ONLY raw valid JSON (no markdown, no extra text):
   const port = process.env.PORT || 3000;
   app.listen(port, () => {
     console.log(`Server running on http://localhost:${port}`);
+    // Hydrate last sent alert from Supabase and start server-side 1-minute scheduler
+    hydrateLastRealSignalFromSupabase().finally(() => {
+      setTimeout(() => {
+        runAutoRazgonCheck(false).catch(() => {});
+      }, 10_000);
+      setInterval(() => {
+        runAutoRazgonCheck(false).catch(() => {});
+      }, RAZGON_CHECK_INTERVAL_MS);
+    });
   });
 }
 

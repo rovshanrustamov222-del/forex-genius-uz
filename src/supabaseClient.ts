@@ -1766,12 +1766,27 @@ export interface TelegramSendLog {
   telegramResponse: string | null;
 }
 
+export interface AutoSenderStatus {
+  enabled: boolean;
+  lastCheckTime: string | null;
+  lastSignalTime: string | null;
+  lastSignalId: string | null;
+  lastSignalDirection: 'BUY' | 'SELL' | null;
+  lastPrice: number | null;
+  lastMove5m: number | null;
+  sent: number;
+  blocked: number;
+  note: string;
+  senderVersion: string;
+}
+
 export interface TelegramBotStatusResult {
   configured: boolean;
   source: 'env' | 'runtime' | 'none';
   botUsername?: string;
   senderVersion?: string;
   lastSendLog?: TelegramSendLog;
+  autoSender?: AutoSenderStatus;
   error?: string;
 }
 
@@ -1794,6 +1809,7 @@ export async function getTelegramBotStatus(): Promise<TelegramBotStatusResult> {
       botUsername: typeof parsed.botUsername === 'string' ? parsed.botUsername : undefined,
       senderVersion: typeof parsed.senderVersion === 'string' ? parsed.senderVersion : 'VIP-ONLY v2',
       lastSendLog: parsed.lastSendLog && typeof parsed.lastSendLog === 'object' ? parsed.lastSendLog : undefined,
+      autoSender: parsed.autoSender && typeof parsed.autoSender === 'object' ? parsed.autoSender : undefined,
       error: typeof parsed.error === 'string' ? parsed.error : undefined,
     };
   } catch (err: any) {
@@ -1805,12 +1821,37 @@ export async function getTelegramBotStatus(): Promise<TelegramBotStatusResult> {
   }
 }
 
+export async function updateAutoRazgonSender(params: {
+  enabled?: boolean;
+  checkNow?: boolean;
+}): Promise<{ ok: boolean; autoSender?: AutoSenderStatus; lastSendLog?: TelegramSendLog; error?: string }> {
+  try {
+    const res = await fetch('/api/telegram/auto-sender', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const parsed = await res.json().catch(() => null);
+    if (!res.ok || parsed?.ok !== true) {
+      return { ok: false, error: parsed?.error || `HTTP ${res.status}` };
+    }
+    return {
+      ok: true,
+      autoSender: parsed.autoSender && typeof parsed.autoSender === 'object' ? parsed.autoSender : undefined,
+      lastSendLog: parsed.lastSendLog && typeof parsed.lastSendLog === 'object' ? parsed.lastSendLog : undefined,
+    };
+  } catch (err: any) {
+    return { ok: false, error: err?.message ? String(err.message) : 'Server ulanmadi' };
+  }
+}
+
 export async function saveTelegramBotToken(token: string): Promise<{
   ok: boolean;
   configured: boolean;
   botUsername?: string;
   senderVersion?: string;
   lastSendLog?: TelegramSendLog;
+  autoSender?: AutoSenderStatus;
   error?: string;
 }> {
   try {
@@ -1833,6 +1874,7 @@ export async function saveTelegramBotToken(token: string): Promise<{
       botUsername: typeof parsed?.botUsername === 'string' ? parsed.botUsername : undefined,
       senderVersion: typeof parsed?.senderVersion === 'string' ? parsed.senderVersion : 'VIP-ONLY v2',
       lastSendLog: parsed?.lastSendLog && typeof parsed.lastSendLog === 'object' ? parsed.lastSendLog : undefined,
+      autoSender: parsed?.autoSender && typeof parsed.autoSender === 'object' ? parsed.autoSender : undefined,
     };
   } catch (err: any) {
     return {

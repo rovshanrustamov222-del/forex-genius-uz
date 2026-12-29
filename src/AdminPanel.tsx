@@ -48,6 +48,7 @@ import {
   syncTelegramSubscriberVipByUsername,
   getTelegramBotStatus,
   saveTelegramBotToken,
+  updateAutoRazgonSender,
   sendTestSignalToVipOnly,
   isTelegramVipActive,
   isTelegramVipExpired,
@@ -601,6 +602,35 @@ export default function AdminPanel({
     }
   };
 
+  const [togglingAutoSender, setTogglingAutoSender] = useState(false);
+
+  const handleToggleAutoSender = async () => {
+    const nextEnabled = !(botStatus?.autoSender?.enabled ?? true);
+    setTogglingAutoSender(true);
+    try {
+      const res = await updateAutoRazgonSender({ enabled: nextEnabled });
+      if (res.ok && res.autoSender) {
+        setBotStatus((prev) => ({
+          configured: Boolean(prev?.configured),
+          source: prev?.source || 'none',
+          botUsername: prev?.botUsername,
+          senderVersion: prev?.senderVersion || 'VIP-ONLY v2',
+          lastSendLog: res.lastSendLog || prev?.lastSendLog,
+          autoSender: res.autoSender,
+          error: prev?.error,
+        }));
+        showToast(
+          'success',
+          nextEnabled ? 'Avtomatik sender: ON' : 'Avtomatik sender: OFF'
+        );
+      } else {
+        showToast('error', res.error || "O'zgartirib bo'lmadi");
+      }
+    } finally {
+      setTogglingAutoSender(false);
+    }
+  };
+
   const handleSaveBotToken = async () => {
     const cleaned = botTokenInput.trim();
     if (!cleaned) {
@@ -617,6 +647,7 @@ export default function AdminPanel({
           botUsername: res.botUsername,
           senderVersion: res.senderVersion || 'VIP-ONLY v2',
           lastSendLog: res.lastSendLog,
+          autoSender: res.autoSender,
         });
         setBotTokenInput('');
         setShowTokenEditor(false);
@@ -644,6 +675,7 @@ export default function AdminPanel({
           botUsername: prev?.botUsername,
           senderVersion: res.senderVersion || 'VIP-ONLY v2',
           lastSendLog: res.lastSendLog,
+          autoSender: prev?.autoSender,
           error: res.missingToken ? "Bot token yo'q" : prev?.error,
         }));
       }
@@ -653,6 +685,7 @@ export default function AdminPanel({
           source: 'none',
           senderVersion: res.senderVersion || prev?.senderVersion || 'VIP-ONLY v2',
           lastSendLog: res.lastSendLog || prev?.lastSendLog,
+          autoSender: prev?.autoSender,
           error: "Bot token yo'q",
         }));
         setShowTokenEditor(true);
@@ -1012,30 +1045,73 @@ export default function AdminPanel({
               </button>
             </div>
 
-            {/* Sender Version Log (VIP-ONLY v2) */}
-            <div className="bg-zinc-950/90 border border-purple-500/35 rounded-2xl px-3.5 py-2.5 text-[11px] space-y-1">
+            {/* Automatic Server Razgon Sender Status + Sender Version Log (VIP-ONLY v2) */}
+            <div className="bg-zinc-950/90 border border-purple-500/35 rounded-2xl px-3.5 py-3 text-[11px] space-y-1.5">
+              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-white/10">
+                <span className="text-zinc-200 font-extrabold">
+                  Avtomatik sender:{' '}
+                  <span className={(botStatus?.autoSender?.enabled ?? true) ? 'text-emerald-400' : 'text-red-400'}>
+                    {(botStatus?.autoSender?.enabled ?? true) ? 'ON' : 'OFF'}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleToggleAutoSender}
+                  disabled={togglingAutoSender}
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-black border transition-colors disabled:opacity-50 ${
+                    (botStatus?.autoSender?.enabled ?? true)
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                      : 'bg-zinc-800 text-red-300 border-red-500/30'
+                  }`}
+                >
+                  {(botStatus?.autoSender?.enabled ?? true) ? "O'chirish" : 'Yoqish'}
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-zinc-400 font-semibold">Oxirgi tekshiruv vaqti</span>
+                <span className="font-mono text-zinc-200">
+                  {botStatus?.autoSender?.lastCheckTime
+                    ? new Date(botStatus.autoSender.lastCheckTime).toLocaleString('uz-UZ')
+                    : 'Kutilmoqda'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-zinc-400 font-semibold">Oxirgi real signal vaqti</span>
+                <span className="font-mono text-amber-300">
+                  {botStatus?.autoSender?.lastSignalTime
+                    ? new Date(botStatus.autoSender.lastSignalTime).toLocaleString('uz-UZ')
+                    : 'Hali yuborilmagan'}
+                </span>
+              </div>
+              {typeof botStatus?.autoSender?.lastPrice === 'number' && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-400 font-semibold">XAUUSD (5m)</span>
+                  <span className="font-mono text-zinc-300">
+                    {botStatus.autoSender.lastPrice.toFixed(2)} (
+                    {(botStatus.autoSender.lastMove5m ?? 0) >= 0 ? '+' : ''}
+                    {(botStatus.autoSender.lastMove5m ?? 0).toFixed(2)})
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between gap-2">
                 <span className="text-zinc-400 font-semibold">Sender versiya</span>
                 <span className="font-mono font-black text-amber-300">
                   {botStatus?.senderVersion || botStatus?.lastSendLog?.senderVersion || 'VIP-ONLY v2'}
                 </span>
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-zinc-400 font-semibold">Oxirgi yuborish</span>
-                <span className="font-mono text-zinc-200">
-                  {botStatus?.lastSendLog?.lastSendTime
-                    ? new Date(botStatus.lastSendLog.lastSendTime).toLocaleString('uz-UZ')
-                    : 'Hali yuborilmagan'}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2 pt-0.5">
                 <span className="text-emerald-400 font-bold">
-                  Yuborilgan: {botStatus?.lastSendLog?.sent ?? 0}
+                  Yuborilgan: {botStatus?.lastSendLog?.sent ?? botStatus?.autoSender?.sent ?? 0}
                 </span>
                 <span className="text-red-400 font-bold">
-                  Bloklangan: {botStatus?.lastSendLog?.blocked ?? telegramStats.blocked}
+                  Bloklangan: {botStatus?.lastSendLog?.blocked ?? botStatus?.autoSender?.blocked ?? telegramStats.blocked}
                 </span>
               </div>
+              {botStatus?.autoSender?.note && (
+                <div className="text-[10px] font-mono text-zinc-400">
+                  Holat: {botStatus.autoSender.note}
+                </div>
+              )}
             </div>
 
             {/* 3 required bot signal stats */}
